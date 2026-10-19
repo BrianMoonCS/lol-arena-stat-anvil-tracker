@@ -430,8 +430,14 @@ async function initialize(): Promise<void> {
         <div id="swap-backgrounds" class="background-picker" role="group" aria-label="Background for the swapped sheet"></div>
         <div class="canvas-frame">
           <canvas id="swap-canvas" aria-label="Stat sheet on the new background"></canvas>
+          <img id="swap-original" class="swap-original" alt="" />
         </div>
-        <div class="output-actions">
+        <div class="output-actions swap-actions">
+          <label class="swap-blend">
+            <span>Original</span>
+            <input id="swap-blend" type="range" min="0" max="100" value="100" aria-label="Blend between the original sheet and the new one" />
+            <span>New</span>
+          </label>
           <button id="swap-download" class="primary-button" type="button">Download PNG</button>
         </div>
       </div>
@@ -486,6 +492,8 @@ async function initialize(): Promise<void> {
   const swapBackgrounds = query<HTMLDivElement>(app, "#swap-backgrounds");
   const swapCanvas = query<HTMLCanvasElement>(app, "#swap-canvas");
   const swapDownload = query<HTMLButtonElement>(app, "#swap-download");
+  const swapOriginal = query<HTMLImageElement>(app, "#swap-original");
+  const swapBlend = query<HTMLInputElement>(app, "#swap-blend");
   const colorCustomInput = query<HTMLInputElement>(app, "#delta-color-custom");
   const downloadButton = query<HTMLButtonElement>(app, "#download-button");
   const sampleBadge = query<HTMLSpanElement>(app, "#sample-badge");
@@ -899,6 +907,14 @@ async function initialize(): Promise<void> {
   let swapSheet: SheetMetadata | undefined;
   let swapBackground = selectedBackground;
   let swapImage: HTMLImageElement | undefined;
+  /** Object URL of the uploaded sheet, laid over the preview to compare (preview only). */
+  let swapOriginalUrl: string | undefined;
+
+  // The slider runs from the original sheet (0) to the new one (100) by fading the original out.
+  const applySwapBlend = () => {
+    swapOriginal.style.opacity = String(1 - Number(swapBlend.value) / 100);
+  };
+  swapBlend.addEventListener("input", applySwapBlend);
 
   function drawSwap(): void {
     if (!swapSheet) return;
@@ -957,6 +973,11 @@ async function initialize(): Promise<void> {
       return;
     }
     swapSheet = loaded.sheet;
+    if (swapOriginalUrl) URL.revokeObjectURL(swapOriginalUrl);
+    swapOriginalUrl = URL.createObjectURL(file);
+    swapOriginal.src = swapOriginalUrl;
+    swapBlend.value = "100";
+    applySwapBlend();
     swapMessage.textContent = loaded.exact
       ? `${file.name}: using the exact data saved in this PNG.`
       : `${file.name}: values, changes and colours were read from the image. Check the preview before downloading.`;
