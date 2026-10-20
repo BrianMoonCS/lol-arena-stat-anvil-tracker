@@ -61,12 +61,15 @@ function isZero(raw: string): boolean {
 
 function withPercent(raw: string): string {
   const trimmed = raw.trim();
+  // A lone "%" is a "0%" whose 0 was lost (a dropped OCR digit, or typed that way).
+  if (trimmed === "%") return "0%";
   return trimmed === "" || trimmed.endsWith("%") ? trimmed : `${trimmed}%`;
 }
 
 /**
  * Adds a missing "%" where a stat requires one: "84" -> "84%" for percent stats, and
- * "32|23" -> "32|23%" for the percent half of compound stats. Blank stays blank.
+ * "32|23" -> "32|23%" for the percent half of compound stats; a lone "%" becomes "0%".
+ * Blank stays blank.
  */
 export function normalizeStatInput(id: string, raw: string): string {
   const trimmed = raw.trim();

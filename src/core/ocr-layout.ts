@@ -1,4 +1,5 @@
 import { preprocessValueRegion, type PreprocessOptions } from "./ocr-preprocess";
+import { normalizeStatInput } from "./output-format";
 import { cropPixels, pixelLuminance, type PixelImage, type PixelRect } from "./pixels";
 
 export interface RecognizedText {
@@ -365,9 +366,11 @@ export async function extractPanelStats(
       continue;
     }
     const reading = await readValueRegion(image, box, recognize, COMPOUND_STATS.has(id), { dropEdgeShapes: true });
+    // Same repairs as typed values: a missing "%" is added and a lone "%" becomes "0%".
+    const value = normalizeStatInput(id, reading.value);
     // An implausible shape means the read went wrong, whatever Tesseract's confidence says.
-    const confidence = isPlausibleStat(id, reading.value) ? reading.confidence : 0;
-    results.push({ id, value: reading.value, confidence, visible: true });
+    const confidence = isPlausibleStat(id, value) ? reading.confidence : 0;
+    results.push({ id, value, confidence, visible: true });
   }
   return results;
 }

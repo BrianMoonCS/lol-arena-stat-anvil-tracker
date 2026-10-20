@@ -76,6 +76,10 @@ describe("output formatting", () => {
     expect(normalizeStatInput("armorPenetration", "32")).toBe("32");
     expect(normalizeStatInput("armor", "84")).toBe("84");
     expect(normalizeStatInput("omnivamp", "")).toBe("");
+    // A lone "%" is a "0%" with its 0 lost.
+    expect(normalizeStatInput("tenacity", "%")).toBe("0%");
+    expect(normalizeStatInput("magicPenetration", "32|%")).toBe("32|0%");
+    expect(normalizeStatInput("shard", " % ")).toBe("0%");
     expect(line("criticalStrikeChance", { criticalStrikeChance: { before: "0", after: "84" } })).toBe("84% (+84%)");
     expect(line("omnivamp", { omnivamp: { before: "", after: "" } })).toBe("0%");
     expect(line("armorPenetration", { armorPenetration: { before: "0|0", after: "32|23" } }))
