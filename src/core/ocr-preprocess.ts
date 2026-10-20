@@ -246,9 +246,12 @@ export function preprocessValueRegion(
   );
   if (!compound) return [render(run)];
 
+  // The "|" is thin and taller than the digits; a "1" is thin too but never taller.
   const isSeparator = (component: Component) =>
-    widthOf(component) <= textHeight * 0.2 && heightOf(component) >= textHeight * 0.9;
-  const separator = run.find((component, index) => index > 0 && isSeparator(component));
+    widthOf(component) <= textHeight * 0.35 && heightOf(component) >= textHeight * 1.08;
+  const separator = run
+    .filter((component, index) => index > 0 && isSeparator(component))
+    .sort((a, b) => heightOf(b) - heightOf(a))[0];
   let splitX: number;
   if (separator) {
     splitX = center(separator).x;
@@ -288,6 +291,8 @@ function renderComponents(
   const runBottom = Math.max(...group.map((c) => c.maxY));
   for (const component of allComponents) {
     if (kept.includes(component)) continue;
+    // Only marks shorter than the digits: a tall "|" between compound halves is not one.
+    if (component.maxY - component.minY + 1 > textHeight * 0.7) continue;
     const { x, y } = center(component);
     if (x >= runLeft && x <= runRight && y >= runTop && y <= runBottom + 1) kept.push(component);
   }

@@ -3,6 +3,7 @@ import {
   getPanelValueRegions,
   normalizeOcrText,
   parseAnvilCount,
+  isPlausibleStat,
   parseHealth,
   PANEL_STAT_CELLS,
 } from "./ocr-layout";
@@ -68,5 +69,20 @@ describe("OCR value normalization", () => {
     expect(parseHealth({ value: "3160", confidence: 0.9 })).toBeUndefined();
     expect(parseHealth({ value: "3160/316", confidence: 0.9 })).toBeUndefined();
     expect(parseHealth({ value: "31/60/3160", confidence: 0.9 })).toBeUndefined();
+  });
+});
+
+describe("plausible stat values", () => {
+  it("accepts the shapes each stat has and rejects broken reads", () => {
+    expect(isPlausibleStat("tenacity", "0%")).toBe(true);
+    expect(isPlausibleStat("tenacity", "%")).toBe(false);
+    expect(isPlausibleStat("tenacity", "0")).toBe(false);
+    expect(isPlausibleStat("attackSpeed", "1.34")).toBe(true);
+    expect(isPlausibleStat("attackSpeed", "134")).toBe(false);
+    expect(isPlausibleStat("armorPenetration", "32|23%")).toBe(true);
+    expect(isPlausibleStat("armorPenetration", "|0%")).toBe(false);
+    expect(isPlausibleStat("armorPenetration", "58||0%")).toBe(false);
+    expect(isPlausibleStat("armor", "227")).toBe(true);
+    expect(isPlausibleStat("armor", "")).toBe(false);
   });
 });

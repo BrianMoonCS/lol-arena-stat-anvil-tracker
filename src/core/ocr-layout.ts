@@ -251,7 +251,10 @@ export function panelValueRegions(location: PanelLocation): PanelValueRegion[] {
     const panelRow = location.rows[column][row];
     if (!panelRow) continue;
     const box = VALUE_BOXES[id]!;
-    const padding = Math.max(2, Math.round(panelRow.height * 0.3));
+    // Generous room above and below so a row that is off by a few pixels never clips the
+    // text against the box edge (shapes touching an edge are dropped as portrait frame).
+    // Rows are ~2.3 text heights apart, so this still stays clear of neighbouring rows.
+    const padding = Math.max(3, Math.round(panelRow.height * 0.6));
     const top = Math.round(panelRow.center - panelRow.height / 2) - padding;
     regions.push({
       id,
@@ -292,6 +295,21 @@ export function parseHealth(reading: RecognizedText): RecognizedText | undefined
   const match = /^(\d{1,5})\/(\d{1,5})$/.exec(reading.value.replace(/\s/g, ""));
   if (!match || Number(match[1]) > Number(match[2])) return undefined;
   return { value: match[2]!, confidence: reading.confidence };
+}
+
+/** Stats shown as percentages in the stat panel. */
+const PERCENT_PANEL_STATS = new Set(["healAndShieldPower", "omnivamp", "tenacity", "criticalStrikeChance"]);
+
+/**
+ * Whether a read value has the shape its stat always has: "12%" for percent stats, "1.34"
+ * for Attack Speed, "32|23%" for compound stats, and a whole number otherwise. A broken read
+ * such as a lone "%" fails this and is flagged instead of passing as a value.
+ */
+export function isPlausibleStat(id: string, value: string): boolean {
+  if (COMPOUND_STATS.has(id)) return /^\d+\|\d+%$/.test(value);
+  if (PERCENT_PANEL_STATS.has(id)) return /^\d+%$/.test(value);
+  if (id === "attackSpeed") return /^\d+\.\d{2}$/.test(value);
+  return /^\d+$/.test(value);
 }
 
 export type PixelRecognizer = (image: PixelImage) => Promise<RecognizedText>;
@@ -347,7 +365,9 @@ export async function extractPanelStats(
       continue;
     }
     const reading = await readValueRegion(image, box, recognize, COMPOUND_STATS.has(id), { dropEdgeShapes: true });
-    results.push({ id, ...reading, visible: true });
+    // An implausible shape means the read went wrong, whatever Tesseract's confidence says.
+    const confidence = isPlausibleStat(id, reading.value) ? reading.confidence : 0;
+    results.push({ id, value: reading.value, confidence, visible: true });
   }
   return results;
 }
