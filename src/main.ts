@@ -166,7 +166,7 @@ function loadVisionPreferences(): VisionPreferences {
 }
 
 /** Stats whose Before is a standing value, changed only by "Update" (After moves into it). */
-const STANDING_STATS = new Set(["shard", "anvilCount"]);
+const STANDING_STATS = new Set(["shard"]);
 
 /** Stats whose Before can come from the previous output when nothing is saved for them. */
 const MANUAL_STATS = ["fortune", "shard", "anvilCount"];
@@ -177,17 +177,15 @@ const MANUAL_STATS = ["fortune", "shard", "anvilCount"];
  * - fortune: Before is the current Fortune, After the amount it goes up by (drawn as "(+x)");
  * - shard: the shard item's stack count as the game shows it (215); the sheet shows 100 less.
  *   Before is the standing value, After a new one (blank: no change); "Update" moves After in;
- * - anvilCount: works like Shard: Before is the standing count, After the count read from the
- *   After screenshot or typed (blank: no change); "Update" moves After in.
  */
-const STICKY_STATS = ["fortune", "shard", "anvilCount"] as const;
+const STICKY_STATS = ["fortune", "shard"] as const;
 type StickyId = (typeof STICKY_STATS)[number];
 type StickyValues = Record<StickyId, Record<Side, string>>;
 const STICKY_KEY = "stat-anvil-sticky-v1";
 const isSticky = (id: string): id is StickyId => (STICKY_STATS as readonly string[]).includes(id);
 
 function emptySticky(): StickyValues {
-  return { fortune: { before: "", after: "" }, shard: { before: "", after: "" }, anvilCount: { before: "", after: "" } };
+  return { fortune: { before: "", after: "" }, shard: { before: "", after: "" } };
 }
 
 function loadSticky(): StickyValues {
@@ -399,7 +397,7 @@ async function initialize(): Promise<void> {
         </div>
         <div class="step-actions">
           <span id="review-status" class="status-pill" role="status">Waiting</span>
-          <button id="reset-values" class="ghost-button" type="button" title="Start fresh: Fortune, Shard and Anvil Count go back to 0, and values filled from your previous output become 0">Reset</button>
+          <button id="reset-values" class="ghost-button" type="button" title="Start fresh: Fortune goes back to 0, Shard is cleared, and values filled from your previous output become 0">Reset</button>
         </div>
       </div>
       <progress id="ocr-progress" class="ocr-progress" max="1" value="0" hidden></progress>
@@ -618,7 +616,7 @@ async function initialize(): Promise<void> {
     hidden?: boolean;
     /** Filled in from the previous output because the screenshot doesn't show it. */
     fromPrevious?: boolean;
-    /** A saved value kept because this read didn't find one (Fortune, Shard, Anvil Count). */
+    /** A saved value kept because this read didn't find one (Fortune, Shard). */
     kept?: boolean;
   }
 
@@ -1488,13 +1486,14 @@ async function initialize(): Promise<void> {
             return { ...stat, hidden: !stat.visible };
           }
           if (source === "health") return health[side] ?? missing;
-          if (source === "anvil" || source === "shard") {
-            // After takes the count read from the After screenshot. Before is the standing
+          // Anvil Count is read from each screenshot. A Before it can't read comes from the
+          // previous output (fillFromPrevious); an After it can't read is left to enter.
+          if (source === "anvil") return anvil[side] ?? missing;
+          if (source === "shard") {
+            // After takes the shard read from the After screenshot. Before is the standing
             // value and only changes with "Update", unless nothing is saved for it yet.
-            const stickyId = source === "anvil" ? "anvilCount" : "shard";
-            const read = source === "anvil" ? anvil[side] : shard[side];
-            if (side === "after" || !sticky[stickyId].before) return readOrSaved(stickyId, side, read);
-            return saved(stickyId, side);
+            if (side === "after" || !sticky.shard.before) return readOrSaved("shard", side, shard[side]);
+            return saved("shard", side);
           }
           return isSticky(id) ? saved(id, side) : missing;
         };
@@ -1608,23 +1607,22 @@ async function initialize(): Promise<void> {
   });
 
   /**
-   * Starts fresh: Fortune and Anvil Count go to 0 and Shard to blank (no shard), and the
-   * previous output becomes all zeros, so a collapsed panel's top stats fill in as 0 rather
-   * than from an old sheet. Delta colors go back to their defaults. Screenshots, backgrounds
+   * Starts fresh: Fortune goes to 0 and Shard to blank (no shard), and the previous output
+   * becomes all zeros, so a collapsed panel's top stats and an unread Anvil Count Before fill
+   * in as 0 rather than from an old sheet. Delta colors go back to their defaults. Screenshots, backgrounds
    * and layouts stay.
    */
   function resetValues(): void {
     Object.assign(sticky, {
       fortune: { before: "0", after: "" },
       shard: { before: "", after: "" },
-      anvilCount: { before: "0", after: "" },
     } satisfies StickyValues);
     if (live()) saveSticky(sticky);
     const zero = (id: string) => (id === "armorPenetration" || id === "magicPenetration" ? "0|0%" : normalizeStatInput(id, "0"));
     previousForPair = {
       savedAt: Date.now(),
       source: "reset",
-      values: { fortune: "0", ...Object.fromEntries(TOP_PANEL_STATS.map((id) => [id, zero(id)])) },
+      values: { fortune: "0", anvilCount: "0", ...Object.fromEntries(TOP_PANEL_STATS.map((id) => [id, zero(id)])) },
     };
     if (live()) {
       savePreviousOutput(previousForPair);
@@ -1641,6 +1639,9 @@ async function initialize(): Promise<void> {
           reading[side] = value ? { value, confidence: 1, kept: true } : { value: "", confidence: 0 };
         }
       }
+      // An Anvil Count Before taken from the old previous output takes the zero instead.
+      const anvil = readings.get("anvilCount");
+      if (anvil?.before.fromPrevious) anvil.before = { value: "", confidence: 0 };
       // Stats a collapsed panel hides take the zeros, even if they were typed.
       for (const id of TOP_PANEL_STATS) {
         const reading = readings.get(id);
@@ -1656,7 +1657,7 @@ async function initialize(): Promise<void> {
     const confirmed = window.confirm([
       "Start fresh?",
       "",
-      "• Fortune and Anvil Count go back to 0, and Shard is cleared",
+      "• Fortune goes back to 0, and Shard is cleared",
       "• Values filled from your previous output become 0",
       "• Change colors go back to their defaults",
       "",
@@ -1667,13 +1668,13 @@ async function initialize(): Promise<void> {
 
   /** Fields that may be left blank: no Fortune increment, no new Shard, or no shard at all. */
   const isOptional = (id: string, side: Side) =>
-    ((id === "fortune" || id === "anvilCount") && side === "after") || id === "shard";
+    (id === "fortune" && side === "after") || id === "shard";
 
   function readingState(reading: StatReading, id: string, side: Side): "missing" | "low" | "ok" | "previous" {
     if (reading.value.trim() === "") return isOptional(id, side) ? "ok" : "missing";
     if (reading.fromPrevious) return "previous";
     // A kept Anvil count wasn't in this screenshot, so it may be out of date: show it as carried over.
-    if (reading.kept) return id === "anvilCount" && side === "after" ? "previous" : "ok";
+    if (reading.kept) return "ok";
     if (reading.edited || reading.verified) return "ok";
     return reading.confidence < LOW_CONFIDENCE ? "low" : "ok";
   }
@@ -1708,7 +1709,6 @@ async function initialize(): Promise<void> {
   const PLACEHOLDERS: Record<string, Record<Side, string>> = {
     fortune: { before: "current", after: "amount" },
     shard: { before: "type in After →", after: "no change" },
-    anvilCount: { before: "type in After →", after: "no change" },
   };
 
   const cellButton = (text: string, title: string, onClick: () => void) => {
@@ -1790,9 +1790,7 @@ async function initialize(): Promise<void> {
                 ? `Not in the ${side} screenshot (stat panel collapsed); filled from your previous output`
                 : "Filled from your previous output (its After value)"
             : reading[side].kept
-              ? id === "anvilCount" && side === "after"
-                ? "Not read from the After screenshot; kept from before"
-                : "Saved value"
+              ? "Saved value"
             : state === "missing"
               ? reading[side].hidden
                 ? `Not shown in the ${side} screenshot (stat panel collapsed); enter it`
@@ -1836,7 +1834,7 @@ async function initialize(): Promise<void> {
           draw();
         }), inputs[1]!);
         cells[1] = group;
-      } else if (id === "shard" || id === "anvilCount") {
+      } else if (id === "shard") {
         // "Update" makes the new value the standing one; a blank After means no change.
         const group = document.createElement("div");
         group.className = "stat-cell";
@@ -2350,7 +2348,7 @@ async function initialize(): Promise<void> {
       ? [
         "Stat sheets, values and screenshots are removed from this browser, and everything starts fresh:",
         "",
-        "• Fortune and Anvil Count go back to 0, and Shard is cleared",
+        "• Fortune goes back to 0, and Shard is cleared",
         "• The previous output becomes all 0s",
         "• Change colors go back to their defaults",
         "",
