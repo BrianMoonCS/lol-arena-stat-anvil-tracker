@@ -24,16 +24,20 @@ import {
 import {
   detectAnvilCounter,
   detectHealthBar,
+  detectShardCounter,
   detectStatPanel,
   type AnvilCounterDetection,
+  type ShardDetection,
   type CropDetection,
 } from "./core/detect";
 import {
   extractPanelStats,
   HEALTH_CHARACTERS,
   parseAnvilCount,
+  parseShardCount,
   readHealth,
   readAnvilValue,
+  readShardValue,
   type ExtractedStat,
 } from "./core/ocr-layout";
 import {
@@ -49,9 +53,11 @@ import {
   type VisionResult,
 } from "./core/vision";
 import { readOutputSheet, TOP_PANEL_STATS } from "./core/output-reader";
+import { numberOf, shardFromSheet, sheetPair } from "./core/sheet-values";
 import { embedSheetMetadata, readSheetMetadata, type SheetMetadata } from "./core/png-metadata";
 import {
   deleteBackground,
+  deleteImage,
   listStoredBackgrounds,
   loadImage,
   saveImage,
@@ -65,7 +71,7 @@ if (!appElement) throw new Error("App root is missing");
 
 type Side = "before" | "after";
 type CropKind = "stats" | "health" | "anvil";
-type StatSource = "panel" | "health" | "anvil" | "manual";
+type StatSource = "panel" | "health" | "anvil" | "shard" | "manual";
 
 const SIDES: Side[] = ["before", "after"];
 
@@ -86,7 +92,7 @@ const STATS: Array<{ id: string; label: string; source: StatSource }> = [
   { id: "tenacity", label: "Tenacity", source: "panel" },
   { id: "healAndShieldPower", label: "Heal and Shield Power", source: "panel" },
   { id: "fortune", label: "Fortune", source: "manual" },
-  { id: "shard", label: "Shard", source: "manual" },
+  { id: "shard", label: "Shard", source: "shard" },
   { id: "anvilCount", label: "Anvil Count", source: "anvil" },
 ];
 
@@ -150,15 +156,51 @@ function loadVisionPreferences(): VisionPreferences {
   }
 }
 
-/** Stats entered by hand (Before can also come from the previous output). */
+/** Stats whose Before can come from the previous output when nothing is saved for them. */
 const MANUAL_STATS = ["fortune", "shard"];
 
-// Fortune and Shard used to be remembered between visits; each pair now starts them empty.
-for (const id of MANUAL_STATS) {
+/**
+ * Stats whose values are kept between reads, screenshots and visits; a read only replaces
+ * them when it finds a value. Their two fields mean:
+ * - fortune: Before is the current Fortune, After the amount it goes up by (drawn as "(+x)");
+ * - shard: the shard item's stack count as the game shows it (215); the sheet shows 100 less.
+ *   Before is the standing value, After a new one (blank: no change); "Update" moves After in;
+ * - anvilCount: Before and After counts, read from the screenshots when they show the icon.
+ */
+const STICKY_STATS = ["fortune", "shard", "anvilCount"] as const;
+type StickyId = (typeof STICKY_STATS)[number];
+type StickyValues = Record<StickyId, Record<Side, string>>;
+const STICKY_KEY = "stat-anvil-sticky-v1";
+const isSticky = (id: string): id is StickyId => (STICKY_STATS as readonly string[]).includes(id);
+
+function emptySticky(): StickyValues {
+  return { fortune: { before: "", after: "" }, shard: { before: "", after: "" }, anvilCount: { before: "", after: "" } };
+}
+
+function loadSticky(): StickyValues {
+  const values = emptySticky();
   try {
-    localStorage.removeItem(`stat-anvil-${id}-v1`);
+    const parsed: unknown = JSON.parse(localStorage.getItem(STICKY_KEY) ?? "null");
+    if (typeof parsed !== "object" || parsed === null) return values;
+    for (const id of STICKY_STATS) {
+      const saved = (parsed as Record<string, unknown>)[id];
+      if (typeof saved !== "object" || saved === null) continue;
+      for (const side of SIDES) {
+        const value = (saved as Record<string, unknown>)[side];
+        if (typeof value === "string") values[id][side] = value;
+      }
+    }
   } catch {
-    // Nothing to clean up when storage is unavailable.
+    // Unreadable storage starts empty.
+  }
+  return values;
+}
+
+function saveSticky(values: StickyValues): void {
+  try {
+    localStorage.setItem(STICKY_KEY, JSON.stringify(values));
+  } catch {
+    // Without storage the values last until the page is closed.
   }
 }
 
@@ -189,7 +231,7 @@ const PREVIOUS_IMAGE_KEY = "previous-output";
 /** The After values of the last output, used for Before stats a collapsed panel hides. */
 interface PreviousOutput {
   savedAt: number;
-  source: "download" | "clear" | "upload";
+  source: "download" | "clear" | "upload" | "reset";
   values: Record<string, string>;
 }
 
@@ -255,6 +297,10 @@ function cropPreviewMarkup(side: Side): string {
           <canvas class="crop-canvas" data-kind="health" data-side="${side}" aria-label="${sideLabel(side)} health bar crop"></canvas>
           <span class="crop-caption">ANVIL COUNT</span>
           <canvas class="crop-canvas" data-kind="anvil" data-side="${side}" aria-label="${sideLabel(side)} anvil count crop"></canvas>
+          <div class="crop-shard" data-side="${side}" hidden>
+            <span class="crop-caption">SHARD</span>
+            <canvas class="crop-canvas" data-kind="shard" data-side="${side}" aria-label="${sideLabel(side)} shard count crop"></canvas>
+          </div>
         </div>
       </div>
     </figure>`;
@@ -323,6 +369,7 @@ async function initialize(): Promise<void> {
         </div>
         <div class="step-actions">
           <span id="review-status" class="status-pill" role="status">Waiting</span>
+          <button id="reset-values" class="ghost-button" type="button" title="Start fresh: Fortune, Shard and Anvil Count go back to 0, and values filled from your previous output become 0">Reset</button>
         </div>
       </div>
       <progress id="ocr-progress" class="ocr-progress" max="1" value="0" hidden></progress>
@@ -500,6 +547,7 @@ async function initialize(): Promise<void> {
   const reviewPanel = query<HTMLElement>(app, "#review");
   const reviewStatus = query<HTMLSpanElement>(app, "#review-status");
   const ocrProgress = query<HTMLProgressElement>(app, "#ocr-progress");
+  const resetValuesButton = query<HTMLButtonElement>(app, "#reset-values");
   const statRows = query<HTMLDivElement>(app, "#stat-rows");
   const previousOutputBar = query<HTMLDivElement>(app, "#previous-output");
   const previousOutputMessage = query<HTMLSpanElement>(app, "#previous-output-message");
@@ -531,6 +579,8 @@ async function initialize(): Promise<void> {
     hidden?: boolean;
     /** Filled in from the previous output because the screenshot doesn't show it. */
     fromPrevious?: boolean;
+    /** A saved value kept because this read didn't find one (Fortune, Shard, Anvil Count). */
+    kept?: boolean;
   }
 
   const screenshotUrls: Partial<Record<Side, string>> = {};
@@ -538,15 +588,17 @@ async function initialize(): Promise<void> {
   const screenshotPixels: Partial<Record<Side, ImageData>> = {};
   const cropRects: Partial<Record<Side, ScreenshotCrops>> = {};
   const cropDetections: Partial<Record<Side, ScreenshotDetections>> = {};
+  /** The shard item's count, when a screenshot shows the inventory. */
+  const shardDetections: Partial<Record<Side, ShardDetection>> = {};
   const activeCropKinds: Record<Side, CropKind> = { before: "stats", after: "stats" };
   /** Readings per stat and side; empty until the first extraction finishes. */
   const readings = new Map<string, Record<Side, StatReading>>();
-  /** What the user typed into the manual fields for this pair; kept through re-reads. */
-  const manualValues: Record<string, Record<Side, string>> = {};
-  function resetManualValues(): void {
-    for (const id of MANUAL_STATS) manualValues[id] = { before: "", after: "" };
+  /** Fortune, Shard and Anvil Count as last read or typed; kept through reads and visits. */
+  const sticky = loadSticky();
+  function setSticky(id: StickyId, side: Side, value: string): void {
+    sticky[id][side] = value;
+    saveSticky(sticky);
   }
-  resetManualValues();
   /**
    * The previous output this pair fills hidden Before stats from. Taken when a new Before
    * screenshot arrives, so saving this pair's own output (on download) can't feed back into it.
@@ -567,7 +619,6 @@ async function initialize(): Promise<void> {
 
   /** Takes the saved previous output (values and image) as the one this pair uses. */
   function takePreviousForPair(): void {
-    resetManualValues();
     previousForPair = loadPreviousOutput();
     void loadImage(PREVIOUS_IMAGE_KEY).then((blob) => setPreviousImage(previousForPair ? blob : undefined));
   }
@@ -608,12 +659,16 @@ async function initialize(): Promise<void> {
   }
 
   /** The sheet as data: what is drawn, and what a downloaded PNG carries for later re-rendering. */
+  /** A row as the sheet draws it (Fortune's increment, Shard less 100; see sheetPair). */
+  const sheetPairOf = (id: string, reading: Record<Side, StatReading>) =>
+    sheetPair(id, reading.before.value, reading.after.value);
+
   function currentSheet(): SheetMetadata {
     const values: Record<string, StatPair> = {};
     if (readings.size === 0) {
       Object.assign(values, SAMPLE_PAIRS);
     } else {
-      for (const [id, reading] of readings) values[id] = { before: reading.before.value, after: reading.after.value };
+      for (const [id, reading] of readings) values[id] = sheetPairOf(id, reading);
     }
     const colors = Object.fromEntries(STATS.map(({ id }) => [id, deltaColorFor(id)]));
     return { version: 1, values, colors };
@@ -888,8 +943,9 @@ async function initialize(): Promise<void> {
   /** Remembers this pair's After values as the previous output for the next pair. */
   function rememberOutput(source: PreviousOutput["source"]): void {
     if (readings.size === 0) return;
+    // As the sheet shows them, like a sheet uploaded later (Shard less 100, Fortune's total).
     const values: Record<string, string> = {};
-    for (const [id, reading] of readings) values[id] = reading.after.value;
+    for (const [id, reading] of readings) values[id] = sheetPairOf(id, reading).after;
     savePreviousOutput({ savedAt: Date.now(), source, values });
     // toBlob snapshots the canvas now, before a clear redraws it.
     outputCanvas.toBlob((blob) => {
@@ -1043,13 +1099,13 @@ async function initialize(): Promise<void> {
       delete screenshotPixels[side];
       delete cropRects[side];
       delete cropDetections[side];
+      delete shardDetections[side];
       const zone = query<HTMLElement>(app, `.drop-zone[data-side="${side}"]`);
       query<HTMLImageElement>(zone, ".drop-zone-image").hidden = true;
       query<HTMLElement>(zone, ".drop-zone-empty").hidden = false;
       zone.classList.remove("has-image");
     }
     readings.clear();
-    resetManualValues();
     deltaColors = {};
     reviewPanel.hidden = true;
     setPasteTarget("before");
@@ -1119,6 +1175,9 @@ async function initialize(): Promise<void> {
       const health = detectHealthBar(pixels, stats.rect);
       const anvil = detectAnvilCounter(pixels, stats.rect, health.rect);
       cropDetections[side] = { stats, health, anvil };
+      const shard = detectShardCounter(pixels, health.rect);
+      if (shard) shardDetections[side] = shard;
+      else delete shardDetections[side];
       cropRects[side] = { stats: stats.rect, health: health.rect, anvil: anvil.rect };
     }
     reviewPanel.hidden = false;
@@ -1140,6 +1199,15 @@ async function initialize(): Promise<void> {
         target.height = crop.height;
         target.getContext("2d")?.drawImage(crop, 0, 0);
       }
+      const shard = shardDetections[side];
+      query<HTMLElement>(app, `.crop-shard[data-side="${side}"]`).hidden = !shard;
+      if (shard) {
+        const target = query<HTMLCanvasElement>(app, `.crop-canvas[data-kind="shard"][data-side="${side}"]`);
+        const crop = cropImageToCanvas(image, shard.rect, 3);
+        target.width = crop.width;
+        target.height = crop.height;
+        target.getContext("2d")?.drawImage(crop, 0, 0);
+      }
 
       const status = query<HTMLSpanElement>(app, `.detection-status[data-side="${side}"]`);
       const detection = detections.stats;
@@ -1151,7 +1219,8 @@ async function initialize(): Promise<void> {
       status.classList.toggle("is-warning", !found || detection.confidence < 0.5);
       status.title = `Stat window ${detection.method} ${Math.round(detection.confidence * 100)}%, ` +
         `health ${detections.health.method} ${Math.round(detections.health.confidence * 100)}%, ` +
-        `anvil ${detections.anvil.method} ${Math.round(detections.anvil.confidence * 100)}%`;
+        `anvil ${detections.anvil.method} ${Math.round(detections.anvil.confidence * 100)}%, ` +
+        `shard ${shardDetections[side] ? "found" : "not in screenshot"}`;
 
       const editor = query<HTMLElement>(app, `.crop-editor[data-side="${side}"]`);
       const source = query<HTMLImageElement>(editor, ".crop-source");
@@ -1209,6 +1278,20 @@ async function initialize(): Promise<void> {
     return count && { value: count.value, confidence: Math.min(count.confidence, detection.confidence) };
   }
 
+  /** The shard's stack count from the inventory, when the screenshot shows it. */
+  async function readShardCount(side: Side, worker: LocalOcrWorker): Promise<StatReading | undefined> {
+    const image = screenshotPixels[side];
+    const detection = shardDetections[side];
+    if (!image || !detection) return undefined;
+    const reading = await readShardValue(
+      image,
+      toPixelRect(detection.valueRect, image.width, image.height),
+      (part) => recognizeOcrPixels(worker, part),
+    );
+    const count = parseShardCount(reading);
+    return count && { value: count.value, confidence: Math.min(count.confidence, detection.confidence) };
+  }
+
   async function readHealthValue(side: Side, worker: LocalOcrWorker): Promise<StatReading | undefined> {
     const image = screenshotPixels[side];
     const crops = cropRects[side];
@@ -1243,6 +1326,7 @@ async function initialize(): Promise<void> {
       };
       const health = { before: await readHealthValue("before", worker), after: await readHealthValue("after", worker) };
       const anvil = { before: await readAnvilCount("before", worker), after: await readAnvilCount("after", worker) };
+      const shard = { before: await readShardCount("before", worker), after: await readShardCount("after", worker) };
       if (run !== extractionRun) return;
 
       const vision = await maybeRequestVision(panelStats);
@@ -1253,6 +1337,17 @@ async function initialize(): Promise<void> {
 
       readings.clear();
       const missing: StatReading = { value: "", confidence: 0 };
+      /** A saved value, kept because nothing new was read for it. */
+      const saved = (id: StickyId, side: Side): StatReading => {
+        const value = sticky[id][side];
+        return value ? { value, confidence: 1, kept: true } : missing;
+      };
+      /** A value read now replaces the saved one; otherwise the saved one stays. */
+      const readOrSaved = (id: StickyId, side: Side, read: StatReading | undefined): StatReading => {
+        if (!read) return saved(id, side);
+        setSticky(id, side, read.value);
+        return read;
+      };
       for (const { id, source } of STATS) {
         const sideReading = (side: Side): StatReading => {
           if (source === "panel") {
@@ -1261,9 +1356,14 @@ async function initialize(): Promise<void> {
             return { ...stat, hidden: !stat.visible };
           }
           if (source === "health") return health[side] ?? missing;
-          if (source === "anvil") return anvil[side] ?? missing;
-          const value = manualValues[id]![side];
-          return value ? { value, confidence: 1, edited: true } : missing;
+          if (source === "anvil") return readOrSaved("anvilCount", side, anvil[side]);
+          if (source === "shard") {
+            // After takes the shard read from the After screenshot. Before is the standing
+            // value and only changes with "Update", unless nothing is saved for it yet.
+            if (side === "after" || !sticky.shard.before) return readOrSaved("shard", side, shard[side]);
+            return saved("shard", side);
+          }
+          return isSticky(id) ? saved(id, side) : missing;
         };
         readings.set(id, { before: sideReading("before"), after: sideReading("after") });
       }
@@ -1296,12 +1396,13 @@ async function initialize(): Promise<void> {
         ? { value, confidence: 1, hidden: true, fromPrevious: true }
         : { value: "", confidence: 0, hidden: true };
     }
-    // Fortune and Shard aren't in any screenshot, so their Before always comes from here.
+    // With nothing saved for Fortune or Shard, Before comes from the previous sheet: its
+    // Fortune total, and its Shard as the game counts it (the sheet's 115% is a count of 215).
     for (const id of MANUAL_STATS) {
       const reading = readings.get(id);
       const value = previousForPair?.values[id];
-      if (!reading || manualValues[id]?.before || !value) continue;
-      reading.before = { value, confidence: 1, fromPrevious: true };
+      if (!reading || reading.before.value || (isSticky(id) && sticky[id].before) || !value) continue;
+      reading.before = { value: id === "shard" ? shardFromSheet(value) : value, confidence: 1, fromPrevious: true };
     }
     updatePreviousOutputBar();
   }
@@ -1323,9 +1424,13 @@ async function initialize(): Promise<void> {
     previousOutputPreview.hidden = !(previousImageUrl && filled.length > 0);
     if (previousForPair && filled.length > 0) {
       const when = new Date(previousForPair.savedAt).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
-      const how = previousForPair.source === "upload" ? "uploaded PNG" : "last output";
       const plural = filled.length > 1 || filledManual.length > 1;
-      previousOutputMessage.textContent = `${listOf(filled)} ${plural ? "are" : "is"} filled in blue from your ${how} (${when}).`;
+      if (previousForPair.source === "reset") {
+        previousOutputMessage.textContent = `${listOf(filled)} ${plural ? "are" : "is"} 0, from your reset (${when}).`;
+      } else {
+        const how = previousForPair.source === "upload" ? "uploaded PNG" : "last output";
+        previousOutputMessage.textContent = `${listOf(filled)} ${plural ? "are" : "is"} filled in blue from your ${how} (${when}).`;
+      }
       previousOutputButton.textContent = "Use a different PNG";
     } else {
       previousOutputMessage.textContent = collapsed
@@ -1362,9 +1467,70 @@ async function initialize(): Promise<void> {
     draw();
   });
 
-  function readingState(reading: StatReading): "missing" | "low" | "ok" | "previous" {
-    if (reading.value.trim() === "") return "missing";
+  /**
+   * Starts fresh: Fortune and Anvil Count go to 0 and Shard to blank (no shard), and the
+   * previous output becomes all zeros, so a collapsed panel's top stats fill in as 0 rather
+   * than from an old sheet. Delta colors go back to their defaults. Screenshots, backgrounds
+   * and layouts stay.
+   */
+  function resetValues(): void {
+    Object.assign(sticky, {
+      fortune: { before: "0", after: "" },
+      shard: { before: "", after: "" },
+      anvilCount: { before: "0", after: "0" },
+    } satisfies StickyValues);
+    saveSticky(sticky);
+    const zero = (id: string) => (id === "armorPenetration" || id === "magicPenetration" ? "0|0%" : normalizeStatInput(id, "0"));
+    previousForPair = {
+      savedAt: Date.now(),
+      source: "reset",
+      values: { fortune: "0", ...Object.fromEntries(TOP_PANEL_STATS.map((id) => [id, zero(id)])) },
+    };
+    savePreviousOutput(previousForPair);
+    void deleteImage(PREVIOUS_IMAGE_KEY);
+    setPreviousImage(undefined);
+    deltaColors = {};
+    if (readings.size > 0) {
+      for (const id of STICKY_STATS) {
+        const reading = readings.get(id);
+        if (!reading) continue;
+        for (const side of SIDES) {
+          const value = sticky[id][side];
+          reading[side] = value ? { value, confidence: 1, kept: true } : { value: "", confidence: 0 };
+        }
+      }
+      // Stats a collapsed panel hides take the zeros, even if they were typed.
+      for (const id of TOP_PANEL_STATS) {
+        const reading = readings.get(id);
+        if (reading?.before.hidden) reading.before = { value: "", confidence: 0, hidden: true };
+      }
+      fillFromPrevious();
+      renderStatRows();
+    }
+    draw();
+  }
+
+  resetValuesButton.addEventListener("click", () => {
+    const confirmed = window.confirm([
+      "Start fresh?",
+      "",
+      "• Fortune and Anvil Count go back to 0, and Shard is cleared",
+      "• Values filled from your previous output become 0",
+      "• Change colors go back to their defaults",
+      "",
+      "Your screenshots, backgrounds and layouts are kept.",
+    ].join("\n"));
+    if (confirmed) resetValues();
+  });
+
+  /** Fields that may be left blank: no Fortune increment, no new Shard, or no shard at all. */
+  const isOptional = (id: string, side: Side) => (id === "fortune" && side === "after") || id === "shard";
+
+  function readingState(reading: StatReading, id: string, side: Side): "missing" | "low" | "ok" | "previous" {
+    if (reading.value.trim() === "") return isOptional(id, side) ? "ok" : "missing";
     if (reading.fromPrevious) return "previous";
+    // A kept Anvil count wasn't in this screenshot, so it may be out of date: show it as carried over.
+    if (reading.kept) return id === "anvilCount" ? "previous" : "ok";
     if (reading.edited || reading.verified) return "ok";
     return reading.confidence < LOW_CONFIDENCE ? "low" : "ok";
   }
@@ -1372,9 +1538,9 @@ async function initialize(): Promise<void> {
   function updateReviewStatus(): void {
     let missing = 0;
     let low = 0;
-    for (const reading of readings.values()) {
+    for (const [id, reading] of readings) {
       for (const side of SIDES) {
-        const state = readingState(reading[side]);
+        const state = readingState(reading[side], id, side);
         if (state === "missing") missing += 1;
         if (state === "low") low += 1;
       }
@@ -1387,6 +1553,29 @@ async function initialize(): Promise<void> {
     reviewStatus.textContent = parts.length ? parts.join(" · ") : "All values read";
     reviewStatus.dataset.state = missing ? "error" : low ? "warning" : "ok";
   }
+
+  /** Sets one field from a button (Increment by, Update), saving it like a typed value. */
+  function setField(id: string, side: Side, value: string): void {
+    const reading = readings.get(id);
+    if (!reading) return;
+    reading[side] = { value, confidence: 1, edited: true };
+    if (isSticky(id)) setSticky(id, side, value);
+  }
+
+  const PLACEHOLDERS: Record<string, Record<Side, string>> = {
+    fortune: { before: "current", after: "amount" },
+    shard: { before: "—", after: "no change" },
+  };
+
+  const cellButton = (text: string, title: string, onClick: () => void) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "cell-button";
+    button.textContent = text;
+    button.title = title;
+    button.addEventListener("click", onClick);
+    return button;
+  };
 
   function renderStatRows(): void {
     statRows.replaceChildren();
@@ -1411,7 +1600,7 @@ async function initialize(): Promise<void> {
       const change = document.createElement("span");
       change.className = "stat-change";
       const updateChange = () => {
-        change.textContent = describeDelta(id, { before: reading.before.value, after: reading.after.value }) || "—";
+        change.textContent = describeDelta(id, sheetPairOf(id, reading)) || "—";
         const color = deltaColorFor(id);
         change.style.color = color.kind === "solid" ? color.color : "";
         change.style.backgroundImage = color.kind === "gradient" ? colorCss(color) : "";
@@ -1434,10 +1623,10 @@ async function initialize(): Promise<void> {
         input.inputMode = "decimal";
         input.className = "stat-input";
         input.value = reading[side].value;
-        input.placeholder = source === "manual" ? "enter" : "—";
-        input.setAttribute("aria-label", `${label} ${side}`);
+        input.placeholder = PLACEHOLDERS[id]?.[side] ?? (source === "manual" ? "enter" : "—");
+        input.setAttribute("aria-label", `${label} ${id === "fortune" ? (side === "before" ? "current" : "increment") : side}`);
         const applyState = () => {
-          const state = readingState(reading[side]);
+          const state = readingState(reading[side], id, side);
           input.dataset.state = state;
           input.title = reading[side].edited
             ? "Edited by you"
@@ -1445,10 +1634,16 @@ async function initialize(): Promise<void> {
               ? reading[side].hidden
                 ? `Not in the ${side} screenshot (stat panel collapsed); filled from your previous output`
                 : "Filled from your previous output (its After value)"
+            : reading[side].kept
+              ? id === "anvilCount"
+                ? `Not read from the ${side} screenshot; kept from before`
+                : "Saved value"
             : state === "missing"
               ? reading[side].hidden
                 ? `Not shown in the ${side} screenshot (stat panel collapsed); enter it`
                 : source === "manual" ? "Enter this value" : "Could not read this value; enter it"
+              : reading[side].value.trim() === ""
+                ? "Optional"
               : reading[side].verified
                 ? "Read and format-checked"
                 : `OCR confidence ${Math.round(reading[side].confidence * 100)}%`;
@@ -1456,15 +1651,16 @@ async function initialize(): Promise<void> {
         applyState();
         input.addEventListener("input", () => {
           reading[side] = { value: input.value.trim(), confidence: 1, edited: true };
-          if (source === "manual") manualValues[id]![side] = input.value.trim();
+          if (isSticky(id)) setSticky(id, side, input.value.trim());
           applyState();
           updateChange();
           updateReviewStatus();
           draw();
         });
-        // On leaving the field, show the "%" the output will add ("84" -> "84%").
+        // On leaving the field, show the "%" the output will add ("84" -> "84%"). Shard fields
+        // hold the game's count (215), so they lose a "%" instead.
         input.addEventListener("change", () => {
-          const normalized = normalizeStatInput(id, input.value);
+          const normalized = id === "shard" ? input.value.replace(/%/g, "").trim() : normalizeStatInput(id, input.value);
           if (normalized === input.value.trim()) return;
           input.value = normalized;
           input.dispatchEvent(new Event("input"));
@@ -1472,8 +1668,36 @@ async function initialize(): Promise<void> {
         return input;
       });
 
+      const cells: HTMLElement[] = [...inputs];
+      if (id === "fortune") {
+        // After is the increment: drawn as "(+x)", and added to the current value on click.
+        const group = document.createElement("div");
+        group.className = "stat-cell";
+        group.append(cellButton("Increment by", "Add this amount to the current Fortune", () => {
+          const increment = numberOf(reading.after.value);
+          if (increment === undefined) return;
+          setField(id, "before", String((numberOf(reading.before.value) ?? 0) + increment));
+          renderStatRows();
+          draw();
+        }), inputs[1]!);
+        cells[1] = group;
+      } else if (id === "shard") {
+        // "Update" makes the new value the standing one; a blank After means no change.
+        const group = document.createElement("div");
+        group.className = "stat-cell";
+        group.append(inputs[1]!, cellButton("Update", "Move After into Before and clear After", () => {
+          const next = reading.after.value.trim();
+          if (!next) return;
+          setField(id, "before", next);
+          setField(id, "after", "");
+          renderStatRows();
+          draw();
+        }));
+        cells[1] = group;
+      }
+
       applyColor();
-      row.append(name, ...inputs, change, colorButton);
+      row.append(name, ...cells, change, colorButton);
       statRows.append(row);
     }
     updateReviewStatus();

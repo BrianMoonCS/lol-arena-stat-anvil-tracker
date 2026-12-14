@@ -4,7 +4,7 @@ import { locatePanel, type PanelLocation } from "./ocr-layout";
 export interface CropDetection {
   rect: CropRect;
   confidence: number;
-  method: "left-panel" | "collapsed-panel" | "bottom-default" | "panel-image" | "health-bar" | "health-default" | "anvil-counter" | "anvil-default";
+  method: "left-panel" | "collapsed-panel" | "bottom-default" | "panel-image" | "health-bar" | "health-default" | "anvil-counter" | "anvil-default" | "shard-counter";
   edges?: StatWindowEdges;
 }
 
@@ -504,6 +504,78 @@ export interface BorderCandidate {
 /** Brightest light-border column must stand this far above the panel's dark interior. */
 const BORDER_MIN_LUMINANCE = 75;
 const INTERIOR_MAX_LUMINANCE = 60;
+
+/** The shard crystal's deep purple and magenta (lavender highlights don't pass, which is fine). */
+function isShardPurple(red: number, green: number, blue: number): boolean {
+  return blue > 110 && blue > green * 1.5 && red > green * 1.3;
+}
+
+/** An inventory item icon's side, in Health bar widths (the bar crop, padding included). */
+const ITEM_ICON_IN_BAR_WIDTHS = 0.085;
+/** Share of a shard icon's square that is deep purple; other items stay far below it. */
+const SHARD_MIN_PURPLE = 0.18;
+
+export interface ShardDetection extends CropDetection {
+  valueRect: CropRect;
+  /** Share of the icon square that is shard purple; for diagnostics. */
+  density: number;
+}
+
+/**
+ * Finds the shard item in the inventory, right of the Health bar: the item-sized square with
+ * the most shard purple in it. Screenshots cropped before the inventory find nothing (the
+ * purple Q ability icon sits left of the bar's end, outside the search).
+ */
+export function detectShardCounter(image: ImageData, healthBar: CropRect): ShardDetection | undefined {
+  const { width, height } = image;
+  const left = Math.min(width, Math.round((healthBar.x + healthBar.width) * width));
+  const size = Math.round(healthBar.width * width * ITEM_ICON_IN_BAR_WIDTHS);
+  if (size < 8 || width - left < size) return undefined;
+
+  // Summed-area table of the purple mask, for the purple count of any square in O(1).
+  const regionWidth = width - left;
+  const sums = new Uint32Array((regionWidth + 1) * (height + 1));
+  for (let y = 0; y < height; y += 1) {
+    let row = 0;
+    for (let x = 0; x < regionWidth; x += 1) {
+      const index = (y * width + left + x) * 4;
+      if (isShardPurple(image.data[index]!, image.data[index + 1]!, image.data[index + 2]!)) row += 1;
+      sums[(y + 1) * (regionWidth + 1) + x + 1] = sums[y * (regionWidth + 1) + x + 1]! + row;
+    }
+  }
+  const purpleIn = (x: number, y: number, side: number) => {
+    const stride = regionWidth + 1;
+    return sums[(y + side) * stride + x + side]! - sums[y * stride + x + side]! -
+      sums[(y + side) * stride + x]! + sums[y * stride + x]!;
+  };
+
+  let best = { x: 0, y: 0, density: 0 };
+  const step = Math.max(1, Math.floor(size / 16));
+  for (let y = 0; y + size <= height; y += step) {
+    for (let x = 0; x + size <= regionWidth; x += step) {
+      const density = purpleIn(x, y, size) / (size * size);
+      if (density > best.density) best = { x, y, density };
+    }
+  }
+  if (best.density < SHARD_MIN_PURPLE) return undefined;
+
+  const iconX = left + best.x;
+  const iconY = best.y;
+  const rect = clampCropRect({
+    x: Math.max(0, iconX - size * 0.1) / width,
+    y: Math.max(0, iconY - size * 0.1) / height,
+    width: (size * 1.35) / width,
+    height: (size * 1.3) / height,
+  });
+  // The stack count is printed over the icon's lower right corner and can run past its edge.
+  const valueRect = clampCropRect({
+    x: (iconX + size * 0.3) / width,
+    y: (iconY + size * 0.48) / height,
+    width: (size * 0.95) / width,
+    height: (size * 0.62) / height,
+  });
+  return { rect, valueRect, density: best.density, confidence: Math.min(0.95, 0.5 + best.density), method: "shard-counter" };
+}
 
 /**
  * Columns that look like the panel's left border: a thin light line (gold, grey or white, by

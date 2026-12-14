@@ -295,6 +295,25 @@ export function parseAnvilCount(
   return { value, confidence: reading.confidence };
 }
 
+/**
+ * Reads the shard item's stack count, the number printed on its inventory icon (e.g. "215").
+ * Same clean-ups and vote as the Anvil count, with room for a fourth digit.
+ */
+export async function readShardValue(
+  source: PixelImage,
+  region: PixelRect,
+  recognize: PixelRecognizer,
+): Promise<RecognizedText> {
+  return readAnvilValue(source, region, recognize, 4);
+}
+
+/** A shard stack count read well enough to use, or undefined. */
+export function parseShardCount(reading: RecognizedText, minimumConfidence = 0.55): RecognizedText | undefined {
+  const value = reading.value.replace(/\s/g, "");
+  if (!/^\d{1,4}$/.test(value) || reading.confidence < minimumConfidence) return undefined;
+  return { value, confidence: reading.confidence };
+}
+
 /** Characters in the health bar text, e.g. "2870 / 3160". */
 export const HEALTH_CHARACTERS = "0123456789/";
 
@@ -375,12 +394,14 @@ export async function readAnvilValue(
   source: PixelImage,
   region: PixelRect,
   recognize: PixelRecognizer,
+  maxDigits = 3,
 ): Promise<RecognizedText> {
+  const isCount = new RegExp(`^\\d{1,${maxDigits}}$`);
   const readings: RecognizedText[] = [];
   for (const options of ANVIL_READS) {
     readings.push(await readValueRegion(source, region, recognize, false, options));
   }
-  const counts = readings.filter((reading) => /^\d{1,3}$/.test(reading.value));
+  const counts = readings.filter((reading) => isCount.test(reading.value));
   if (counts.length === 0) return readings[0]!;
   const votes = new Map<string, RecognizedText[]>();
   for (const reading of counts) votes.set(reading.value, [...(votes.get(reading.value) ?? []), reading]);

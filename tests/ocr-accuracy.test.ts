@@ -9,8 +9,10 @@ import {
   extractPanelStats,
   HEALTH_CHARACTERS,
   parseAnvilCount,
+  parseShardCount,
   readAnvilValue,
   readHealth,
+  readShardValue,
   type PixelRecognizer,
 } from "../src/core/ocr-layout";
 import { EXAMPLE_PAIRS, EXAMPLE_SCREENSHOTS, loadScreenshot, type Side } from "./support/fixtures";
@@ -54,9 +56,10 @@ async function readScreenshot(
 ) {
   const lines: string[] = [];
   const misses: string[] = [];
-  const { image, panel, anvilValue, health: healthRect } = loadScreenshot(file, folder);
+  const { image, panel, anvilValue, anvilFound, shardValue, health: healthRect } = loadScreenshot(file, folder);
   const stats = await extractPanelStats(image, panel, recognize);
-  const anvil = await readAnvilValue(image, anvilValue, recognize);
+  // As in the app (readAnvilCount), a low-confidence Anvil detection isn't read at all.
+  const anvil = anvilFound ? await readAnvilValue(image, anvilValue, recognize) : { value: "", confidence: 0 };
   const health = await readHealth(image, healthRect, recognizeWith(HEALTH_CHARACTERS))
     ?? { value: "(unparsed)", confidence: 0 };
   // With no anvil icon in the screenshot, the read must not pass as a count.
@@ -66,6 +69,11 @@ async function readScreenshot(
     { id: "anvilCount", ...anvil, value: anvilCount, raw: anvil.value, expected: truth.anvilCount },
     { id: "health", ...health, expected: truth.health },
   ];
+  // Every screenshot is checked for a shard: one without the inventory must not find one.
+  const shard = shardValue
+    ? await readShardValue(image, shardValue, recognize)
+    : { value: "", confidence: 0 };
+  readings.push({ id: "shard", ...shard, value: parseShardCount(shard)?.value ?? "", expected: truth.shard ?? "" });
   for (const { id, value, confidence, expected, ...rest } of readings) {
     // A value known to be unreadable passes only if the app flags it instead of trusting it.
     const ok = flagged.includes(id) ? confidence === 0 : value === expected;

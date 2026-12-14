@@ -1,0 +1,55 @@
+import { describe, expect, it } from "vitest";
+import { buildSlotRuns, describeDelta } from "./output-format";
+import { shardFromSheet, shardToSheet, sheetPair } from "./sheet-values";
+
+/** The drawn line for a row, from its two table fields (Shard draws in the anvil slot). */
+function drawn(id: string, before: string, after: string, anvil = { before: "5", after: "5" }): string {
+  const values = id === "shard"
+    ? { shard: sheetPair("shard", before, after), anvilCount: anvil }
+    : { [id]: sheetPair(id, before, after) };
+  return buildSlotRuns(id === "shard" ? "anvilCount" : id, values, {}).map((run) => run.text).join("");
+}
+
+describe("Fortune: current value plus an increment", () => {
+  it("draws the current value with the increment as its change", () => {
+    expect(drawn("fortune", "4000", "2000")).toBe("4000 (+2000)");
+    expect(drawn("fortune", "15,300", "500")).toBe("15300 (+500)");
+  });
+
+  it("draws just the current value when there is no increment", () => {
+    expect(drawn("fortune", "4000", "")).toBe("4000");
+    expect(drawn("fortune", "4000", "0")).toBe("4000");
+  });
+
+  it("treats a blank current value as 0 until the increment is added", () => {
+    expect(drawn("fortune", "", "250")).toBe("0 (+250)");
+  });
+
+  it("describes the increment in the review table", () => {
+    expect(describeDelta("fortune", sheetPair("fortune", "4000", "2000"))).toBe("(+2000)");
+  });
+});
+
+describe("Shard: the game's count, drawn 100 less", () => {
+  it("converts both ways", () => {
+    expect(shardToSheet("215")).toBe("115");
+    expect(shardToSheet("215%")).toBe("115");
+    expect(shardFromSheet("115%")).toBe("215");
+    expect(shardFromSheet("115")).toBe("215");
+    expect(shardToSheet("")).toBe("");
+  });
+
+  it("draws the standing value alone when After is blank", () => {
+    expect(drawn("shard", "215", "")).toBe("115% | 5");
+  });
+
+  it("draws the new value and its change when After is filled", () => {
+    expect(drawn("shard", "215", "240")).toBe("140% (+25%) | 5");
+    expect(drawn("shard", "215", "215")).toBe("115% | 5");
+  });
+
+  it("hides a shard of 100 (0%) or none at all", () => {
+    expect(drawn("shard", "100", "")).toBe("5");
+    expect(drawn("shard", "", "")).toBe("5");
+  });
+});

@@ -1,5 +1,5 @@
 import { fileURLToPath } from "node:url";
-import { detectAnvilCounter, detectHealthBar, detectStatPanel } from "../../src/core/detect";
+import { detectAnvilCounter, detectHealthBar, detectShardCounter, detectStatPanel } from "../../src/core/detect";
 import { toPixelRect, type PixelImage, type PixelRect } from "../../src/core/pixels";
 import { readPng } from "./png";
 
@@ -10,6 +10,8 @@ interface SideTruth {
   stats: Record<string, string>;
   anvilCount: string;
   health: string;
+  /** The shard item's stack count, for screenshots that show the inventory. */
+  shard?: string;
 }
 
 export interface ExamplePair {
@@ -328,6 +330,14 @@ export const EXAMPLE_SCREENSHOTS: ExampleScreenshot[] = [
     file: "image16.png", note: "sandy scenery, LEVEL UP prompt",
     truth: { stats: panel(undefined, ["306", "662", "414", "115", "2.47", "75", "0%", "352"]), anvilCount: "14", health: "3013" },
   },
+  {
+    file: "shard1.png", note: "wide capture with the inventory: shard 215",
+    truth: { stats: panel(["0%", "149|0%", "0|0%", "54%", "6%"], ["139", "0", "272", "200", "1.75", "300", "0%", "347"]), anvilCount: "16", health: "3160", shard: "215" },
+  },
+  {
+    file: "shard2.png", note: "inventory, collapsed panel, no anvil icon: shard 215",
+    truth: { stats: panel(undefined, ["225", "0", "442", "295", "5.11", "418", "0%", "443"]), anvilCount: "", health: "3766", shard: "215" },
+  },
 ];
 
 export interface LoadedScreenshot {
@@ -336,6 +346,10 @@ export interface LoadedScreenshot {
   collapsed: boolean;
   health: PixelRect;
   anvilValue: PixelRect;
+  /** False when no Anvil icon was found; the app doesn't read the fallback box then. */
+  anvilFound: boolean;
+  /** Where the shard's stack count is, when the screenshot shows the inventory. */
+  shardValue?: PixelRect;
 }
 
 const SCREENSHOT_FOLDERS = {
@@ -351,11 +365,14 @@ export function loadScreenshot(file: string, folder: keyof typeof SCREENSHOT_FOL
   const stats = detectStatPanel(image as ImageData);
   const healthRect = detectHealthBar(image as ImageData, stats.rect).rect;
   const anvil = detectAnvilCounter(image as ImageData, stats.rect, healthRect);
+  const shard = detectShardCounter(image as ImageData, healthRect);
   return {
     image,
     panel: toPixelRect(stats.rect, image.width, image.height),
     collapsed: stats.method === "collapsed-panel",
     health: toPixelRect(healthRect, image.width, image.height),
     anvilValue: toPixelRect(anvil.valueRect, image.width, image.height),
+    anvilFound: anvil.confidence >= 0.35,
+    shardValue: shard && toPixelRect(shard.valueRect, image.width, image.height),
   };
 }

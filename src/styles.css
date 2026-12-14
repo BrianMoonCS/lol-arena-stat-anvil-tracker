@@ -628,7 +628,8 @@ button {
 
 .stat-row {
   display: grid;
-  grid-template-columns: minmax(150px, 1.6fr) repeat(2, minmax(80px, 1fr)) minmax(80px, 1fr) 30px;
+  /* After is wider: Fortune and Shard put a button beside the field. */
+  grid-template-columns: minmax(150px, 1.6fr) minmax(80px, 1fr) minmax(130px, 1.4fr) minmax(80px, 1fr) 30px;
   align-items: center;
   gap: 10px;
   padding: 6px 12px;
@@ -1002,7 +1003,7 @@ button {
   }
 
   .stat-row {
-    grid-template-columns: minmax(0, 1fr) repeat(2, minmax(64px, 84px)) 26px;
+    grid-template-columns: minmax(0, 1fr) minmax(64px, 84px) minmax(64px, 170px) 26px;
   }
 
   .stat-change,
@@ -1058,4 +1059,32 @@ button {
 .swap-blend input {
   flex: 1;
   accent-color: var(--accent);
+}
+
+/* A field with a button beside it: Fortune's "Increment by", Shard's "Update". */
+.stat-cell {
+  display: flex;
+  gap: 6px;
+  min-width: 0;
+}
+
+.stat-cell .stat-input {
+  flex: 1 1 0;
+}
+
+.cell-button {
+  flex: none;
+  height: 34px;
+  padding: 0 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  background: transparent;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.cell-button:hover {
+  border-color: var(--muted);
+  background: var(--surface-raised);
 }

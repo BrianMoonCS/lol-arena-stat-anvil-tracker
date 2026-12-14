@@ -101,3 +101,11 @@ export async function loadImage(key: string): Promise<Blob | undefined> {
     return undefined;
   }
 }
+
+export async function deleteImage(key: string): Promise<void> {
+  try {
+    await withStore("readwrite", (store) => store.delete(key), IMAGE_STORE_NAME);
+  } catch {
+    // Nothing to remove when storage is unavailable.
+  }
+}
