@@ -26,6 +26,11 @@ export interface PreprocessOptions {
   splitVerticalLines?: boolean;
   /** Lowest text threshold allowed (0-255 in the text signal). Default 110. */
   minThreshold?: number;
+  /**
+   * Take the upper of the two middle heights as the text height. Right for stat values, whose
+   * digits are the tallest marks; the Anvil count's icon fragments need the lower one.
+   */
+  tallMiddle?: boolean;
 }
 
 function otsuThreshold(values: Float32Array): number {
@@ -234,7 +239,9 @@ export function preprocessValueRegion(
   // Digits share one cap height; "|" runs a little taller, while the portrait ring and
   // panel borders are much taller (or flatter) than the text, so they drop out here.
   const heights = components.map(heightOf).sort((a, b) => a - b);
-  const textHeight = heights[Math.floor((heights.length - 1) / 2)]!;
+  // tallMiddle takes the upper middle of an even count: digits are the tallest text, and in a
+  // small capture a "%" can break into short pieces that would otherwise set it ("0%": [7, 12]).
+  const textHeight = heights[options.tallMiddle ? Math.floor(heights.length / 2) : Math.floor((heights.length - 1) / 2)]!;
   const isGlyphHeight = (component: Component) =>
     heightOf(component) >= textHeight * 0.6 && heightOf(component) <= textHeight * 1.45;
   const candidates = [...components];

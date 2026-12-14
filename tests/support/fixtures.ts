@@ -338,6 +338,18 @@ export const EXAMPLE_SCREENSHOTS: ExampleScreenshot[] = [
     file: "shard2.png", note: "inventory, collapsed panel, no anvil icon: shard 215",
     truth: { stats: panel(undefined, ["225", "0", "442", "295", "5.11", "418", "0%", "443"]), anvilCount: "", health: "3766", shard: "215" },
   },
+  {
+    file: "shard3.png", note: "small capture, damaged health bar: shard 215",
+    truth: { stats: panel(["0%", "149|0%", "0|0%", "54%", "6%"], ["136", "0", "266", "196", "1.73", "300", "0%", "347"]), anvilCount: "16", health: "2965", shard: "215" },
+  },
+  {
+    file: "grey1.png", note: "greyed-out items (dead), marker line through the max health: shard 215",
+    truth: { stats: panel(["0%", "214|0%", "0|0%", "54%", "6%"], ["165", "0", "279", "203", "2.91", "396", "0%", "445"]), anvilCount: "22", health: "3358", shard: "215" },
+  },
+  {
+    file: "grey2.png", note: "greyed-out items (dead), marker line through the max health: shard 215",
+    truth: { stats: panel(["0%", "246|0%", "0|0%", "54%", "5%"], ["197", "0", "331", "287", "4.07", "418", "0%", "443"]), anvilCount: "32", health: "3358", shard: "215" },
+  },
 ];
 
 export interface LoadedScreenshot {

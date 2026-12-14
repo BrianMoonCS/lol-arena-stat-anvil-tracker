@@ -304,7 +304,7 @@ export async function readShardValue(
   region: PixelRect,
   recognize: PixelRecognizer,
 ): Promise<RecognizedText> {
-  return readAnvilValue(source, region, recognize, 4);
+  return readAnvilValue(source, region, recognize, 4, true);
 }
 
 /** A shard stack count read well enough to use, or undefined. */
@@ -395,18 +395,43 @@ export async function readAnvilValue(
   region: PixelRect,
   recognize: PixelRecognizer,
   maxDigits = 3,
+  leadingDigitsMayDrop = false,
 ): Promise<RecognizedText> {
-  const isCount = new RegExp(`^\\d{1,${maxDigits}}$`);
   const readings: RecognizedText[] = [];
   for (const options of ANVIL_READS) {
     readings.push(await readValueRegion(source, region, recognize, false, options));
   }
+  return voteCount(readings, maxDigits, leadingDigitsMayDrop);
+}
+
+/**
+ * The majority count among several reads of one box (see readAnvilValue). With
+ * leadingDigitsMayDrop, a read that is the tail of a longer, at-least-as-confident read
+ * ("15" beside "215") votes for the longer one: the shard's first digit sits over its
+ * bright crystal, and clean-ups that keep the crystal lose that digit.
+ */
+export function voteCount(readings: RecognizedText[], maxDigits = 3, leadingDigitsMayDrop = false): RecognizedText {
+  const isCount = new RegExp(`^\\d{1,${maxDigits}}$`);
   const counts = readings.filter((reading) => isCount.test(reading.value));
-  if (counts.length === 0) return readings[0]!;
+  if (counts.length === 0) return readings[0] ?? { value: "", confidence: 0 };
   const votes = new Map<string, RecognizedText[]>();
   for (const reading of counts) votes.set(reading.value, [...(votes.get(reading.value) ?? []), reading]);
-  const [value, agreeing] = [...votes.entries()].reduce((best, entry) => entry[1].length > best[1].length ? entry : best);
-  const confidence = Math.max(...agreeing.map((reading) => reading.confidence));
+  const best = (group: RecognizedText[]) => Math.max(...group.map((reading) => reading.confidence));
+  if (leadingDigitsMayDrop) {
+    // Shortest first, so "5" can join "15", which then joins "215".
+    for (const value of [...votes.keys()].sort((a, b) => a.length - b.length)) {
+      const group = votes.get(value)!;
+      const longer = [...votes.entries()]
+        .filter(([candidate, agreeing]) =>
+          candidate.length > value.length && candidate.endsWith(value) && best(agreeing) >= best(group))
+        .sort((a, b) => best(b[1]) - best(a[1]))[0];
+      if (!longer) continue;
+      longer[1].push(...group);
+      votes.delete(value);
+    }
+  }
+  const [value, agreeing] = [...votes.entries()].reduce((top, entry) => entry[1].length > top[1].length ? entry : top);
+  const confidence = best(agreeing);
   const contested = agreeing.length === 1 && counts.length > 1;
   return { value, confidence: contested ? Math.min(confidence, 0.5) : confidence };
 }
@@ -433,7 +458,7 @@ export async function extractPanelStats(
       results.push({ id, value: "", confidence: 0, visible: false });
       continue;
     }
-    const reading = await readValueRegion(image, box, recognize, COMPOUND_STATS.has(id), { dropEdgeShapes: true });
+    const reading = await readValueRegion(image, box, recognize, COMPOUND_STATS.has(id), { dropEdgeShapes: true, tallMiddle: true });
     // Same repairs as typed values: a missing "%" is added and a lone "%" becomes "0%".
     const value = normalizeStatInput(id, reading.value);
     // An implausible shape means the read went wrong, whatever Tesseract's confidence says.

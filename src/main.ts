@@ -53,7 +53,7 @@ import {
   type VisionResult,
 } from "./core/vision";
 import { readOutputSheet, TOP_PANEL_STATS } from "./core/output-reader";
-import { numberOf, shardFromSheet, sheetPair } from "./core/sheet-values";
+import { addDecimal, numberOf, shardFromSheet, sheetPair } from "./core/sheet-values";
 import { embedSheetMetadata, readSheetMetadata, type SheetMetadata } from "./core/png-metadata";
 import {
   deleteBackground,
@@ -176,7 +176,7 @@ const MANUAL_STATS = ["fortune", "shard", "anvilCount"];
  * them when it finds a value. Their two fields mean:
  * - fortune: Before is the current Fortune, After the amount it goes up by (drawn as "(+x)");
  * - shard: the shard item's stack count as the game shows it (215); the sheet shows 100 less.
- *   Before is the standing value, After a new one (blank: no change); "Update" moves After in;
+ *   Before is the standing value, After a new one (blank: no change); "Update" copies After in;
  */
 const STICKY_STATS = ["fortune", "shard"] as const;
 type StickyId = (typeof STICKY_STATS)[number];
@@ -1716,6 +1716,18 @@ async function initialize(): Promise<void> {
     reviewStatus.dataset.state = missing ? "error" : low ? "warning" : "ok";
   }
 
+  /**
+   * Shard's "Update": After becomes the standing Before. After keeps its value, so the change
+   * reads as none until a new value comes in. False when there was nothing to update.
+   */
+  function updateShard(): boolean {
+    const reading = readings.get("shard");
+    const next = reading?.after.value.trim();
+    if (!reading || !next || next === reading.before.value.trim()) return false;
+    setField("shard", "before", next);
+    return true;
+  }
+
   /** Sets one field from a button (Increment by, Update), saving it like a typed value. */
   function setField(id: string, side: Side, value: string): void {
     const reading = readings.get(id);
@@ -1857,7 +1869,7 @@ async function initialize(): Promise<void> {
         group.append(cellButton("Increment by", "Add this amount to the current Fortune", () => {
           const increment = numberOf(reading.after.value);
           if (increment === undefined) return;
-          setField(id, "before", String((numberOf(reading.before.value) ?? 0) + increment));
+          setField(id, "before", String(addDecimal(numberOf(reading.before.value) ?? 0, increment)));
           renderStatRows();
           draw();
         }), inputs[1]!);
@@ -1866,11 +1878,8 @@ async function initialize(): Promise<void> {
         // "Update" makes the new value the standing one; a blank After means no change.
         const group = document.createElement("div");
         group.className = "stat-cell";
-        group.append(inputs[1]!, cellButton("Update", "Move After into Before and clear After", () => {
-          const next = reading.after.value.trim();
-          if (!next) return;
-          setField(id, "before", next);
-          setField(id, "after", "");
+        group.append(inputs[1]!, cellButton("Update", "Make After the new Before", () => {
+          if (!updateShard()) return;
           renderStatRows();
           draw();
         }));
@@ -2182,6 +2191,11 @@ async function initialize(): Promise<void> {
         setThumb(state.id, png);
         rememberOutput("store");
         flash(`Stored as ${states.length}`);
+        // The stored sheet shows the shard's change; from here on the new value is the standing one.
+        if (updateShard()) {
+          renderStatRows();
+          draw();
+        }
       } else {
         const id = selectedStateId!;
         const updated = states.map((state) => (state.id === id ? { ...state, workspace, updatedAt: now } : state));

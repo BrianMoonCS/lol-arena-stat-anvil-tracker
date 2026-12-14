@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { buildSlotRuns, describeDelta } from "./output-format";
-import { shardFromSheet, shardToSheet, sheetPair } from "./sheet-values";
+import { addDecimal, shardFromSheet, shardToSheet, sheetPair } from "./sheet-values";
 
 /** The drawn line for a row, from its two table fields (Shard draws in the anvil slot). */
 function drawn(id: string, before: string, after: string, anvil = { before: "5", after: "5" }): string {
@@ -68,5 +68,19 @@ describe("Anvil Count: a standing count and an optional new one", () => {
   it("draws beside the shard as usual", () => {
     const values = { shard: sheetPair("shard", "215", ""), anvilCount: sheetPair("anvilCount", "13", "") };
     expect(buildSlotRuns("anvilCount", values, {}).map((run) => run.text).join("")).toBe("115% | 13");
+  });
+});
+
+describe("decimal Fortune", () => {
+  it("adds without floating-point noise", () => {
+    expect(addDecimal(1575.6, 6453.6)).toBe(8029.2);
+    expect(addDecimal(0.1, 0.2)).toBe(0.3);
+    expect(addDecimal(1575.6, 100)).toBe(1675.6);
+    expect(addDecimal(4000, 2000)).toBe(6000);
+  });
+
+  it("draws a decimal current value and increment cleanly", () => {
+    expect(drawn("fortune", "8029.2", "6453.6")).toBe("8029.2 (+6453.6)");
+    expect(sheetPair("fortune", "8029.2", "6453.6")).toEqual({ before: "1575.6", after: "8029.2" });
   });
 });

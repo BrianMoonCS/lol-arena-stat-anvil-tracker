@@ -7,6 +7,7 @@ import {
   parseHealth,
   PANEL_STAT_CELLS,
 } from "./ocr-layout";
+import { voteCount } from "./ocr-layout";
 
 describe("fixed stat panel layout", () => {
   it("maps the 13 visible stats while excluding Health Regen, Lifesteal, and Attack Range", () => {
@@ -84,5 +85,34 @@ describe("plausible stat values", () => {
     expect(isPlausibleStat("armorPenetration", "58||0%")).toBe(false);
     expect(isPlausibleStat("armor", "227")).toBe(true);
     expect(isPlausibleStat("armor", "")).toBe(false);
+  });
+});
+
+describe("voteCount", () => {
+  const read = (value: string, confidence: number) => ({ value, confidence });
+
+  it("takes the majority count, with its best confidence", () => {
+    expect(voteCount([read("16", 0.6), read("161", 0.9), read("16", 0.8), read("x", 0.9)])).toEqual(read("16", 0.8));
+  });
+
+  it("marks a count only one read gave, against others, as doubtful", () => {
+    expect(voteCount([read("16", 0.9), read("61", 0.8)]).confidence).toBe(0.5);
+  });
+
+  it("counts a shard read that lost its first digit toward the full count", () => {
+    // shard3.png: only the edge-dropping clean-up keeps the "2" off the crystal.
+    const reads = [read("15", 0), read("215", 0.95), read("15", 0.33), read("15", 0.52)];
+    expect(voteCount(reads, 4, true)).toEqual(read("215", 0.95));
+    expect(voteCount(reads, 4).value).toBe("15");
+  });
+
+  it("doesn't let a less confident longer read take over", () => {
+    const reads = [read("215", 0.9), read("1215", 0.3), read("215", 0.8)];
+    expect(voteCount(reads, 4, true)).toEqual(read("215", 0.9));
+    expect(voteCount([read("15", 0.9), read("215", 0.4), read("15", 0.8)], 4, true).value).toBe("15");
+  });
+
+  it("joins tails in steps (5 into 15 into 215)", () => {
+    expect(voteCount([read("5", 0.2), read("15", 0.5), read("215", 0.9)], 4, true)).toEqual(read("215", 0.9));
   });
 });

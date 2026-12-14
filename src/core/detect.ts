@@ -4,7 +4,7 @@ import { locatePanel, type PanelLocation } from "./ocr-layout";
 export interface CropDetection {
   rect: CropRect;
   confidence: number;
-  method: "left-panel" | "collapsed-panel" | "bottom-default" | "panel-image" | "health-bar" | "health-default" | "anvil-counter" | "anvil-default" | "shard-counter";
+  method: "left-panel" | "collapsed-panel" | "bottom-default" | "panel-image" | "health-bar" | "health-default" | "anvil-counter" | "anvil-default" | "shard-counter" | "shard-count-text";
   edges?: StatWindowEdges;
 }
 
@@ -515,6 +515,68 @@ const ITEM_ICON_IN_BAR_WIDTHS = 0.085;
 /** Share of a shard icon's square that is deep purple; other items stay far below it. */
 const SHARD_MIN_PURPLE = 0.18;
 
+/**
+ * Share of a stack-count-sized box that is bright white text, for finding the count when the
+ * icon is greyed out (dead). Screenshots without an inventory have none right of the bar.
+ */
+const STACK_COUNT_MIN_WHITE = 0.06;
+
+/** White stack-count text: every channel high (gold, green and red text all fail). */
+const isCountWhite = (red: number, green: number, blue: number) => Math.min(red, green, blue) >= 190;
+
+/**
+ * Finds the shard's stack count when the inventory is greyed out (while dead) and the crystal
+ * has lost its purple: the box right of the Health bar with the most bright white text. The
+ * count is the only white number among the items. Starts half an icon past the bar, clear of
+ * the white "+2.8" health regen at the bar's end.
+ */
+function detectGreyedShardCount(image: ImageData, barRight: number, size: number): ShardDetection | undefined {
+  const { width, height } = image;
+  const left = Math.min(width, barRight + Math.round(size * 0.5));
+  const boxWidth = Math.round(size * 0.95);
+  const boxHeight = Math.round(size * 0.62);
+  const regionWidth = width - left;
+  if (regionWidth < boxWidth || height < boxHeight) return undefined;
+
+  const stride = regionWidth + 1;
+  const sums = new Uint32Array(stride * (height + 1));
+  for (let y = 0; y < height; y += 1) {
+    let row = 0;
+    for (let x = 0; x < regionWidth; x += 1) {
+      const index = (y * width + left + x) * 4;
+      if (isCountWhite(image.data[index]!, image.data[index + 1]!, image.data[index + 2]!)) row += 1;
+      sums[(y + 1) * stride + x + 1] = sums[y * stride + x + 1]! + row;
+    }
+  }
+  let best = { x: 0, y: 0, density: 0 };
+  for (let y = 0; y + boxHeight <= height; y += 1) {
+    for (let x = 0; x + boxWidth <= regionWidth; x += 1) {
+      const white = sums[(y + boxHeight) * stride + x + boxWidth]! - sums[y * stride + x + boxWidth]! -
+        sums[(y + boxHeight) * stride + x]! + sums[y * stride + x]!;
+      const density = white / (boxWidth * boxHeight);
+      if (density > best.density) best = { x, y, density };
+    }
+  }
+  if (best.density < STACK_COUNT_MIN_WHITE) return undefined;
+
+  // The box sits on the text; give it a margin so the outline and edge digits stay whole.
+  const boxX = left + best.x;
+  const valueRect = clampCropRect({
+    x: (boxX - boxWidth * 0.15) / width,
+    y: (best.y - boxHeight * 0.2) / height,
+    width: (boxWidth * 1.3) / width,
+    height: (boxHeight * 1.4) / height,
+  });
+  // The icon, for the preview: the count sits over its lower right corner.
+  const rect = clampCropRect({
+    x: Math.max(0, boxX - size * 0.4) / width,
+    y: Math.max(0, best.y - size * 0.6) / height,
+    width: (size * 1.4) / width,
+    height: (size * 1.3) / height,
+  });
+  return { rect, valueRect, density: best.density, confidence: 0.5, method: "shard-count-text" };
+}
+
 export interface ShardDetection extends CropDetection {
   valueRect: CropRect;
   /** Share of the icon square that is shard purple; for diagnostics. */
@@ -557,7 +619,7 @@ export function detectShardCounter(image: ImageData, healthBar: CropRect): Shard
       if (density > best.density) best = { x, y, density };
     }
   }
-  if (best.density < SHARD_MIN_PURPLE) return undefined;
+  if (best.density < SHARD_MIN_PURPLE) return detectGreyedShardCount(image, left, size);
 
   const iconX = left + best.x;
   const iconY = best.y;
