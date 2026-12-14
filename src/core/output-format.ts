@@ -59,26 +59,54 @@ function isZero(raw: string): boolean {
   return parsePart(raw)?.value === 0;
 }
 
+const hasDigit = (text: string) => /\d/.test(text);
+
+/** Drops each "%" that doesn't follow a digit: "%5" -> "5", "5+%" -> "5+"; "23%" is kept. */
+const withoutLonePercent = (text: string) => text.replace(/(^|[^\d])%+/g, "$1").trim();
+
+/**
+ * A percent value with exactly one "%", after its number: "84" -> "84%", "18%%" -> "18%".
+ * With no digit at all ("%", ".%", "%%") it is a "0%" whose 0 was lost: the dim, round 0 is
+ * the digit OCR drops most, and it's what a value typed as just "%" means. Blank stays blank.
+ */
 function withPercent(raw: string): string {
   const trimmed = raw.trim();
-  // A lone "%" is a "0%" whose 0 was lost (a dropped OCR digit, or typed that way).
-  if (trimmed === "%") return "0%";
-  return trimmed === "" || trimmed.endsWith("%") ? trimmed : `${trimmed}%`;
+  if (trimmed === "") return "";
+  if (!hasDigit(trimmed)) return "0%";
+  // The "%" goes at the end; one anywhere else ("18%%", ".%0") is noise from the read.
+  // A point the read left after the digits ("0.%") goes too.
+  const number = trimmed.replace(/%/g, "").trim().replace(/(\d)\.$/, "$1");
+  // Text that isn't a number ("5+") is left for the user; a "%" is only added after a digit.
+  if (!parsePart(number) && !/\d$/.test(number)) return number;
+  return `${number}%`;
+}
+
+/** The flat half of a compound stat never has a "%"; with no digit at all it is a lost 0. */
+function flatPart(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed === "") return "";
+  return hasDigit(trimmed) ? trimmed.replace(/%/g, "").trim() : "0";
 }
 
 /**
- * Adds a missing "%" where a stat requires one: "84" -> "84%" for percent stats, and
- * "32|23" -> "32|23%" for the percent half of compound stats; a lone "%" becomes "0%".
- * Blank stays blank.
+ * Repairs a value to the shape its stat has, so the output never shows a "%" without its
+ * number (reads such as "|%", "%|%" or ".%" lost a digit; see withPercent):
+ * - percent stats: "84" -> "84%", "%" -> "0%";
+ * - compound stats: "32|23" -> "32|23%", "32|%" -> "32|0%", "%|%" -> "0|0%", and a read with
+ *   no digit at all ("%", "|") -> "0|0%"; extra "|"s from a misread are folded into the % half.
+ * - any other stat: a "%" that doesn't follow a digit is dropped (a misread "%" alone is blank).
+ * Blank stays blank, and anything else is left as typed.
  */
 export function normalizeStatInput(id: string, raw: string): string {
   const trimmed = raw.trim();
   if (PERCENT_STATS.has(id)) return withPercent(trimmed);
-  if (COMPOUND_STATS.has(id) && trimmed.includes("|")) {
-    const [flat = "", percent = ""] = trimmed.split("|");
-    return `${flat.trim()}|${withPercent(percent)}`;
+  if (COMPOUND_STATS.has(id)) {
+    if (trimmed !== "" && !hasDigit(trimmed) && /[|%]/.test(trimmed)) return "0|0%";
+    if (!trimmed.includes("|")) return withoutLonePercent(trimmed);
+    const [flat = "", ...rest] = trimmed.split("|");
+    return `${flatPart(flat) || "0"}|${withPercent(rest.join("")) || "0%"}`;
   }
-  return trimmed;
+  return withoutLonePercent(trimmed);
 }
 
 function normalizePair(id: string, pair: StatPair): StatPair {
