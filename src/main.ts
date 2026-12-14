@@ -65,6 +65,15 @@ import {
   saveBackground,
   saveSelectedBackgroundId,
 } from "./core/background-store";
+import {
+  loadStates,
+  moveItem,
+  newStateId,
+  saveStates,
+  stateImageKey,
+  type StoredState,
+} from "./core/state-store";
+import { createZip } from "./core/zip";
 
 const appElement = document.querySelector<HTMLDivElement>("#app");
 if (!appElement) throw new Error("App root is missing");
@@ -156,8 +165,11 @@ function loadVisionPreferences(): VisionPreferences {
   }
 }
 
+/** Stats whose Before is a standing value, changed only by "Update" (After moves into it). */
+const STANDING_STATS = new Set(["shard", "anvilCount"]);
+
 /** Stats whose Before can come from the previous output when nothing is saved for them. */
-const MANUAL_STATS = ["fortune", "shard"];
+const MANUAL_STATS = ["fortune", "shard", "anvilCount"];
 
 /**
  * Stats whose values are kept between reads, screenshots and visits; a read only replaces
@@ -165,7 +177,8 @@ const MANUAL_STATS = ["fortune", "shard"];
  * - fortune: Before is the current Fortune, After the amount it goes up by (drawn as "(+x)");
  * - shard: the shard item's stack count as the game shows it (215); the sheet shows 100 less.
  *   Before is the standing value, After a new one (blank: no change); "Update" moves After in;
- * - anvilCount: Before and After counts, read from the screenshots when they show the icon.
+ * - anvilCount: works like Shard: Before is the standing count, After the count read from the
+ *   After screenshot or typed (blank: no change); "Update" moves After in.
  */
 const STICKY_STATS = ["fortune", "shard", "anvilCount"] as const;
 type StickyId = (typeof STICKY_STATS)[number];
@@ -231,7 +244,7 @@ const PREVIOUS_IMAGE_KEY = "previous-output";
 /** The After values of the last output, used for Before stats a collapsed panel hides. */
 interface PreviousOutput {
   savedAt: number;
-  source: "download" | "clear" | "upload" | "reset";
+  source: "download" | "clear" | "upload" | "reset" | "store";
   values: Record<string, string>;
 }
 
@@ -342,6 +355,19 @@ async function initialize(): Promise<void> {
       <span class="topbar-note">Before → After stat sheet for League of Legends</span>
     </header>
 
+    <section class="states-bar" aria-label="Stored states">
+      <div id="state-list" class="state-list">
+        <button id="state-new" class="state-tile state-new" type="button" aria-pressed="true" title="Work on a new stat sheet">
+          <span class="background-upload-plus" aria-hidden="true">+</span>
+          <span>New</span>
+        </button>
+      </div>
+      <div class="states-actions">
+        <button id="save-all-states" class="ghost-button" type="button" title="Save every stored stat sheet as 1.png, 2.png, … in a folder">Save all</button>
+        <button id="delete-all-states" class="ghost-button danger-button" type="button" title="Delete every stored state">Delete all</button>
+      </div>
+    </section>
+
     <section class="step" aria-labelledby="step-input-title">
       <div class="step-head">
         <span class="step-number">1</span>
@@ -433,8 +459,10 @@ async function initialize(): Promise<void> {
         <div id="layout-overlay" class="layout-overlay" hidden></div>
       </div>
       <div class="output-actions">
+        <span id="state-note" class="state-note" hidden></span>
         <button id="layout-reset" class="ghost-button" type="button" hidden>Reset layout</button>
         <button id="layout-toggle" class="ghost-button" type="button" aria-pressed="false">Adjust layout</button>
+        <button id="store-state" class="ghost-button" type="button" hidden>Store</button>
         <button id="download-button" class="primary-button" type="button">Download PNG</button>
       </div>
       <p id="layout-hint" class="disclosure-note" hidden>Drag a box to move a line; drag its corner to resize. Changes are saved for this background.</p>
@@ -562,6 +590,12 @@ async function initialize(): Promise<void> {
   const visionConfidenceControl = query<HTMLInputElement>(app, "#vision-confidence");
   const visionConfidenceOutput = query<HTMLOutputElement>(app, "#vision-confidence-value");
   const visionStatusMessage = query<HTMLSpanElement>(app, "#vision-status");
+  const stateList = query<HTMLDivElement>(app, "#state-list");
+  const stateNewTile = query<HTMLButtonElement>(app, "#state-new");
+  const saveAllStatesButton = query<HTMLButtonElement>(app, "#save-all-states");
+  const deleteAllStatesButton = query<HTMLButtonElement>(app, "#delete-all-states");
+  const storeStateButton = query<HTMLButtonElement>(app, "#store-state");
+  const stateNote = query<HTMLSpanElement>(app, "#state-note");
 
   type ScreenshotCrops = Record<CropKind, CropRect>;
   type ScreenshotDetections = {
@@ -583,6 +617,40 @@ async function initialize(): Promise<void> {
     kept?: boolean;
   }
 
+  /** The stored state on screen; undefined while working on New. */
+  let selectedStateId: string | undefined;
+  /** Everything a state restores, apart from its screenshots and output image. */
+  interface Workspace {
+    readings: Array<[string, Record<Side, StatReading>]>;
+    deltaColors: Record<string, DeltaColor>;
+    crops: Partial<Record<Side, ScreenshotCrops>>;
+    backgroundId: string;
+    sticky: StickyValues;
+    previousForPair?: PreviousOutput;
+  }
+  let states = loadStates<Workspace>();
+  /** The stored state's screenshots were replaced or cleared since it was opened or updated. */
+  let stateScreenshotsChanged = false;
+  /** The open state as opened or last updated (JSON), to tell whether it has changes. */
+  let stateBaseline: string | undefined;
+  /** New's work, kept while a stored state is open. */
+  let newDraft: { workspace: Workspace; blobs: Partial<Record<Side, Blob>>; previousImage?: Blob } | undefined;
+  /** Counts state switches, so a slow one that was overtaken stops. */
+  let switchToken = 0;
+  let storing = false;
+  /** A short message shown beside Store for a moment ("Stored as 3"). */
+  let flashMessage: string | undefined;
+  let flashTimer: ReturnType<typeof setTimeout> | undefined;
+  const stateThumbs = new Map<string, string>();
+  /**
+   * Whether changes go to this browser's standing values (saved Fortune/Shard/Anvil, the
+   * previous output). Only New does: a stored state keeps its own copies.
+   */
+  const live = () => selectedStateId === undefined;
+
+  const screenshotBlobs: Partial<Record<Side, Blob>> = {};
+  /** Sides given a new screenshot since the last read: their typed values give way to OCR. */
+  const freshSides = new Set<Side>();
   const screenshotUrls: Partial<Record<Side, string>> = {};
   const screenshotImages: Partial<Record<Side, HTMLImageElement>> = {};
   const screenshotPixels: Partial<Record<Side, ImageData>> = {};
@@ -597,7 +665,7 @@ async function initialize(): Promise<void> {
   const sticky = loadSticky();
   function setSticky(id: StickyId, side: Side, value: string): void {
     sticky[id][side] = value;
-    saveSticky(sticky);
+    if (live()) saveSticky(sticky);
   }
   /**
    * The previous output this pair fills hidden Before stats from. Taken when a new Before
@@ -606,9 +674,11 @@ async function initialize(): Promise<void> {
   let previousForPair = loadPreviousOutput();
   /** Object URL of the image that goes with previousForPair, when one was saved. */
   let previousImageUrl: string | undefined;
+  let previousImageBlob: Blob | undefined;
 
   function setPreviousImage(blob: Blob | undefined): void {
     if (previousImageUrl) URL.revokeObjectURL(previousImageUrl);
+    previousImageBlob = blob;
     previousImageUrl = blob ? URL.createObjectURL(blob) : undefined;
     for (const image of [query<HTMLImageElement>(previousOutputPreview, "img"), query<HTMLImageElement>(previousOutputDialog, "img")]) {
       if (previousImageUrl) image.src = previousImageUrl;
@@ -681,10 +751,21 @@ async function initialize(): Promise<void> {
 
   /** Downloads a canvas as PNG with the sheet's data embedded in the file. */
   async function downloadSheet(canvas: HTMLCanvasElement, sheet: SheetMetadata, name: string): Promise<void> {
+    const png = await sheetPng(canvas, sheet);
+    if (png) downloadBlob(png, name);
+  }
+
+  /** A canvas as PNG with the sheet's data embedded in the file. */
+  async function sheetPng(canvas: HTMLCanvasElement, sheet: SheetMetadata): Promise<Blob | undefined> {
+    // toBlob snapshots the canvas now, so a redraw while this waits doesn't change it.
     const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
-    if (!blob) return;
+    if (!blob) return undefined;
     const png = embedSheetMetadata(new Uint8Array(await blob.arrayBuffer()), sheet);
-    const url = URL.createObjectURL(new Blob([png], { type: "image/png" }));
+    return new Blob([png], { type: "image/png" });
+  }
+
+  function downloadBlob(blob: Blob, name: string): void {
+    const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.download = name;
     link.href = url;
@@ -728,6 +809,7 @@ async function initialize(): Promise<void> {
   function draw(): void {
     sampleBadge.hidden = readings.size > 0;
     renderOutput(outputCanvas, config, selectedImage, currentLayout(), outputLines());
+    updateStoreButton();
   }
 
   function chooseBackground(background: BackgroundEntry): void {
@@ -943,6 +1025,8 @@ async function initialize(): Promise<void> {
   /** Remembers this pair's After values as the previous output for the next pair. */
   function rememberOutput(source: PreviousOutput["source"]): void {
     if (readings.size === 0) return;
+    // A stored state is the latest output only when it is the last one.
+    if (!live() && selectedStateId !== states.at(-1)?.id) return;
     // As the sheet shows them, like a sheet uploaded later (Shard less 100, Fortune's total).
     const values: Record<string, string> = {};
     for (const [id, reading] of readings) values[id] = sheetPairOf(id, reading).after;
@@ -1055,46 +1139,60 @@ async function initialize(): Promise<void> {
     }
   }
 
-  function setScreenshot(side: Side, file: File): void {
-    if (!file.type.startsWith("image/")) return;
+  /** Shows a screenshot in its slot and loads its pixels; false if another replaced it meanwhile. */
+  function showScreenshot(side: Side, blob: Blob): Promise<boolean> {
     const zone = query<HTMLElement>(app, `.drop-zone[data-side="${side}"]`);
     const preview = query<HTMLImageElement>(zone, ".drop-zone-image");
     const empty = query<HTMLElement>(zone, ".drop-zone-empty");
 
     const previousUrl = screenshotUrls[side];
     if (previousUrl) URL.revokeObjectURL(previousUrl);
-    const url = URL.createObjectURL(file);
+    const url = URL.createObjectURL(blob);
     screenshotUrls[side] = url;
+    screenshotBlobs[side] = blob;
     preview.src = url;
     preview.hidden = false;
     empty.hidden = true;
     zone.classList.add("has-image");
-    setPasteTarget(side === "before" ? "after" : "before");
-    if (side === "before") takePreviousForPair();
 
-    const image = new Image();
-    image.onload = () => {
-      if (screenshotUrls[side] !== url) return;
-      const canvas = document.createElement("canvas");
-      canvas.width = image.naturalWidth;
-      canvas.height = image.naturalHeight;
-      const context = canvas.getContext("2d");
-      if (!context) return;
-      context.drawImage(image, 0, 0);
-      screenshotImages[side] = image;
-      screenshotPixels[side] = context.getImageData(0, 0, canvas.width, canvas.height);
-      if (screenshotPixels.before && screenshotPixels.after) detectAndRead();
-    };
-    image.src = url;
+    return new Promise((resolve) => {
+      const image = new Image();
+      image.onload = () => {
+        if (screenshotUrls[side] !== url) return resolve(false);
+        const canvas = document.createElement("canvas");
+        canvas.width = image.naturalWidth;
+        canvas.height = image.naturalHeight;
+        const context = canvas.getContext("2d");
+        if (!context) return resolve(false);
+        context.drawImage(image, 0, 0);
+        screenshotImages[side] = image;
+        screenshotPixels[side] = context.getImageData(0, 0, canvas.width, canvas.height);
+        resolve(true);
+      };
+      image.onerror = () => resolve(false);
+      image.src = url;
+    });
   }
 
-  function clearScreenshots(): void {
-    rememberOutput("clear");
-    extractionRun += 1;
+  function setScreenshot(side: Side, file: File): void {
+    if (!file.type.startsWith("image/")) return;
+    freshSides.add(side);
+    if (selectedStateId) stateScreenshotsChanged = true;
+    setPasteTarget(side === "before" ? "after" : "before");
+    // A stored state keeps the previous output it was made with.
+    if (side === "before" && live()) takePreviousForPair();
+    void showScreenshot(side, file).then((loaded) => {
+      if (loaded && screenshotPixels.before && screenshotPixels.after) detectAndRead();
+    });
+  }
+
+  /** Empties both screenshot slots and their crops, without touching the values. */
+  function clearScreenshotSlots(): void {
     for (const side of SIDES) {
       const url = screenshotUrls[side];
       if (url) URL.revokeObjectURL(url);
       delete screenshotUrls[side];
+      delete screenshotBlobs[side];
       delete screenshotImages[side];
       delete screenshotPixels[side];
       delete cropRects[side];
@@ -1104,10 +1202,23 @@ async function initialize(): Promise<void> {
       query<HTMLImageElement>(zone, ".drop-zone-image").hidden = true;
       query<HTMLElement>(zone, ".drop-zone-empty").hidden = false;
       zone.classList.remove("has-image");
+      for (const canvas of app.querySelectorAll<HTMLCanvasElement>(`.crop-canvas[data-side="${side}"]`)) {
+        canvas.width = 0;
+        canvas.height = 0;
+      }
     }
+    freshSides.clear();
+  }
+
+  function clearScreenshots(): void {
+    rememberOutput("clear");
+    extractionRun += 1;
+    if (selectedStateId) stateScreenshotsChanged = true;
+    clearScreenshotSlots();
     readings.clear();
     deltaColors = {};
     reviewPanel.hidden = true;
+    ocrProgress.hidden = true;
     setPasteTarget("before");
     draw();
   }
@@ -1166,9 +1277,17 @@ async function initialize(): Promise<void> {
   // ---------- Detection and crop previews ----------
 
   function detectAndRead(): void {
+    if (!detectCrops()) return;
+    reviewPanel.hidden = false;
+    updateCropViews();
+    void readAllStats();
+  }
+
+  /** Finds the crops on both screenshots; false until both are loaded. */
+  function detectCrops(): boolean {
     const before = screenshotPixels.before;
     const after = screenshotPixels.after;
-    if (!before || !after) return;
+    if (!before || !after) return false;
     for (const side of SIDES) {
       const pixels = screenshotPixels[side]!;
       const stats = detectStatPanel(pixels);
@@ -1180,9 +1299,7 @@ async function initialize(): Promise<void> {
       else delete shardDetections[side];
       cropRects[side] = { stats: stats.rect, health: health.rect, anvil: anvil.rect };
     }
-    reviewPanel.hidden = false;
-    updateCropViews();
-    void readAllStats();
+    return true;
   }
 
   function updateCropViews(): void {
@@ -1335,6 +1452,11 @@ async function initialize(): Promise<void> {
         for (const side of SIDES) panelStats[side] = applyVisionResults(panelStats[side], side, vision);
       }
 
+      // Values typed by hand stay through a re-read (moved crops, a reopened state); only a new
+      // screenshot for that side replaces them.
+      const typed = new Map(readings);
+      const replaced = new Set(freshSides);
+      freshSides.clear();
       readings.clear();
       const missing: StatReading = { value: "", confidence: 0 };
       /** A saved value, kept because nothing new was read for it. */
@@ -1356,16 +1478,21 @@ async function initialize(): Promise<void> {
             return { ...stat, hidden: !stat.visible };
           }
           if (source === "health") return health[side] ?? missing;
-          if (source === "anvil") return readOrSaved("anvilCount", side, anvil[side]);
-          if (source === "shard") {
-            // After takes the shard read from the After screenshot. Before is the standing
+          if (source === "anvil" || source === "shard") {
+            // After takes the count read from the After screenshot. Before is the standing
             // value and only changes with "Update", unless nothing is saved for it yet.
-            if (side === "after" || !sticky.shard.before) return readOrSaved("shard", side, shard[side]);
-            return saved("shard", side);
+            const stickyId = source === "anvil" ? "anvilCount" : "shard";
+            const read = source === "anvil" ? anvil[side] : shard[side];
+            if (side === "after" || !sticky[stickyId].before) return readOrSaved(stickyId, side, read);
+            return saved(stickyId, side);
           }
           return isSticky(id) ? saved(id, side) : missing;
         };
-        readings.set(id, { before: sideReading("before"), after: sideReading("after") });
+        const keepTyped = (side: Side): StatReading => {
+          const earlier = typed.get(id)?.[side];
+          return earlier?.edited && !replaced.has(side) ? earlier : sideReading(side);
+        };
+        readings.set(id, { before: keepTyped("before"), after: keepTyped("after") });
       }
       fillFromPrevious();
       renderStatRows();
@@ -1416,7 +1543,8 @@ async function initialize(): Promise<void> {
     if (readings.size === 0) return;
     const collapsed = TOP_PANEL_STATS.some((id) => readings.get(id)?.before.hidden);
     const filledTop = TOP_PANEL_STATS.some((id) => readings.get(id)?.before.fromPrevious);
-    const filledManual = ["Fortune", "Shard"].filter((label) => readings.get(label.toLowerCase())?.before.fromPrevious);
+    const filledManual = STATS.filter(({ id }) => MANUAL_STATS.includes(id) && readings.get(id)?.before.fromPrevious)
+      .map(({ label }) => label);
     const filled = [
       ...(filledTop ? ["The collapsed panel's top stats"] : []),
       ...(filledManual.length > 0 ? [`Before ${listOf(filledManual)}`] : []),
@@ -1459,8 +1587,10 @@ async function initialize(): Promise<void> {
       Object.entries(loaded.sheet.values).filter(([, pair]) => pair.after).map(([id, pair]) => [id, pair.after]),
     );
     previousForPair = { savedAt: Date.now(), source: "upload", values };
-    savePreviousOutput(previousForPair);
-    void saveImage(PREVIOUS_IMAGE_KEY, file);
+    if (live()) {
+      savePreviousOutput(previousForPair);
+      void saveImage(PREVIOUS_IMAGE_KEY, file);
+    }
     setPreviousImage(file);
     fillFromPrevious();
     renderStatRows();
@@ -1477,17 +1607,19 @@ async function initialize(): Promise<void> {
     Object.assign(sticky, {
       fortune: { before: "0", after: "" },
       shard: { before: "", after: "" },
-      anvilCount: { before: "0", after: "0" },
+      anvilCount: { before: "0", after: "" },
     } satisfies StickyValues);
-    saveSticky(sticky);
+    if (live()) saveSticky(sticky);
     const zero = (id: string) => (id === "armorPenetration" || id === "magicPenetration" ? "0|0%" : normalizeStatInput(id, "0"));
     previousForPair = {
       savedAt: Date.now(),
       source: "reset",
       values: { fortune: "0", ...Object.fromEntries(TOP_PANEL_STATS.map((id) => [id, zero(id)])) },
     };
-    savePreviousOutput(previousForPair);
-    void deleteImage(PREVIOUS_IMAGE_KEY);
+    if (live()) {
+      savePreviousOutput(previousForPair);
+      void deleteImage(PREVIOUS_IMAGE_KEY);
+    }
     setPreviousImage(undefined);
     deltaColors = {};
     if (readings.size > 0) {
@@ -1524,13 +1656,14 @@ async function initialize(): Promise<void> {
   });
 
   /** Fields that may be left blank: no Fortune increment, no new Shard, or no shard at all. */
-  const isOptional = (id: string, side: Side) => (id === "fortune" && side === "after") || id === "shard";
+  const isOptional = (id: string, side: Side) =>
+    ((id === "fortune" || id === "anvilCount") && side === "after") || id === "shard";
 
   function readingState(reading: StatReading, id: string, side: Side): "missing" | "low" | "ok" | "previous" {
     if (reading.value.trim() === "") return isOptional(id, side) ? "ok" : "missing";
     if (reading.fromPrevious) return "previous";
     // A kept Anvil count wasn't in this screenshot, so it may be out of date: show it as carried over.
-    if (reading.kept) return id === "anvilCount" ? "previous" : "ok";
+    if (reading.kept) return id === "anvilCount" && side === "after" ? "previous" : "ok";
     if (reading.edited || reading.verified) return "ok";
     return reading.confidence < LOW_CONFIDENCE ? "low" : "ok";
   }
@@ -1564,7 +1697,8 @@ async function initialize(): Promise<void> {
 
   const PLACEHOLDERS: Record<string, Record<Side, string>> = {
     fortune: { before: "current", after: "amount" },
-    shard: { before: "—", after: "no change" },
+    shard: { before: "type in After →", after: "no change" },
+    anvilCount: { before: "type in After →", after: "no change" },
   };
 
   const cellButton = (text: string, title: string, onClick: () => void) => {
@@ -1624,10 +1758,18 @@ async function initialize(): Promise<void> {
         input.className = "stat-input";
         input.value = reading[side].value;
         input.placeholder = PLACEHOLDERS[id]?.[side] ?? (source === "manual" ? "enter" : "—");
+        // Shard's and Anvil Count's Before is the standing value: it changes only through
+        // After and "Update" (or a reading when nothing is saved), never by typing over it.
+        const standing = side === "before" && STANDING_STATS.has(id);
+        input.readOnly = standing;
         input.setAttribute("aria-label", `${label} ${id === "fortune" ? (side === "before" ? "current" : "increment") : side}`);
         const applyState = () => {
           const state = readingState(reading[side], id, side);
           input.dataset.state = state;
+          if (standing) {
+            input.title = "To change this, type the new value in After and click Update";
+            return;
+          }
           input.title = reading[side].edited
             ? "Edited by you"
             : reading[side].fromPrevious
@@ -1635,8 +1777,8 @@ async function initialize(): Promise<void> {
                 ? `Not in the ${side} screenshot (stat panel collapsed); filled from your previous output`
                 : "Filled from your previous output (its After value)"
             : reading[side].kept
-              ? id === "anvilCount"
-                ? `Not read from the ${side} screenshot; kept from before`
+              ? id === "anvilCount" && side === "after"
+                ? "Not read from the After screenshot; kept from before"
                 : "Saved value"
             : state === "missing"
               ? reading[side].hidden
@@ -1681,7 +1823,7 @@ async function initialize(): Promise<void> {
           draw();
         }), inputs[1]!);
         cells[1] = group;
-      } else if (id === "shard") {
+      } else if (id === "shard" || id === "anvilCount") {
         // "Update" makes the new value the standing one; a blank After means no change.
         const group = document.createElement("div");
         group.className = "stat-cell";
@@ -1911,6 +2053,369 @@ async function initialize(): Promise<void> {
     });
   }
 
+  // ---------- Stored states ----------
+
+  const stateNumber = (id: string | undefined) => states.findIndex((state) => state.id === id) + 1;
+
+  function captureWorkspace(): Workspace {
+    return structuredClone({
+      readings: [...readings],
+      deltaColors,
+      crops: { ...cropRects },
+      backgroundId: selectedBackground.id,
+      sticky,
+      previousForPair,
+    });
+  }
+
+  function stateIsChanged(): boolean {
+    if (!selectedStateId || stateBaseline === undefined) return false;
+    return stateScreenshotsChanged || JSON.stringify(captureWorkspace()) !== stateBaseline;
+  }
+
+  function flash(message: string): void {
+    flashMessage = message;
+    if (flashTimer) clearTimeout(flashTimer);
+    flashTimer = setTimeout(() => {
+      flashMessage = undefined;
+      updateStoreButton();
+    }, 2500);
+    updateStoreButton();
+  }
+
+  /** Store on New (once there is a sheet), Update on a stored state (once it has changes). */
+  function updateStoreButton(): void {
+    const hasSheet = readings.size > 0;
+    if (live()) {
+      storeStateButton.hidden = !hasSheet;
+      storeStateButton.textContent = "Store";
+      storeStateButton.disabled = storing;
+      storeStateButton.title = "Keep this stat sheet and its values as a new numbered state";
+      stateNote.hidden = !flashMessage;
+      stateNote.textContent = flashMessage ?? "";
+      return;
+    }
+    const changed = stateIsChanged();
+    storeStateButton.hidden = false;
+    storeStateButton.textContent = "Update";
+    storeStateButton.disabled = storing || !changed || !hasSheet;
+    storeStateButton.title = changed ? "Save your changes to this state" : "No changes to save";
+    stateNote.hidden = false;
+    stateNote.textContent = flashMessage ??
+      `State ${stateNumber(selectedStateId)}${changed ? ": changed, Update to keep it" : ""}`;
+  }
+
+  async function saveStateImages(id: string, output: Blob, withScreenshots: boolean): Promise<void> {
+    await saveImage(stateImageKey(id, "output"), output);
+    if (!withScreenshots) return;
+    for (const side of SIDES) {
+      const blob = screenshotBlobs[side];
+      if (blob) await saveImage(stateImageKey(id, side), blob);
+      else await deleteImage(stateImageKey(id, side));
+    }
+  }
+
+  function setThumb(id: string, blob: Blob | undefined): void {
+    const old = stateThumbs.get(id);
+    if (old) URL.revokeObjectURL(old);
+    if (blob) stateThumbs.set(id, URL.createObjectURL(blob));
+    else stateThumbs.delete(id);
+  }
+
+  async function storeOrUpdateState(): Promise<void> {
+    if (readings.size === 0 || storing) return;
+    storing = true;
+    updateStoreButton();
+    try {
+      // Taken together, before anything can change: the values and the sheet drawn from them.
+      const workspace = captureWorkspace();
+      const png = await sheetPng(outputCanvas, currentSheet());
+      if (!png) return;
+      const now = Date.now();
+      if (live()) {
+        const state: StoredState<Workspace> = { id: newStateId(), savedAt: now, updatedAt: now, workspace };
+        if (!saveStates([...states, state])) {
+          window.alert("This browser's storage is full, so the state couldn't be stored. Delete some states and try again.");
+          return;
+        }
+        states = [...states, state];
+        await saveStateImages(state.id, png, true);
+        setThumb(state.id, png);
+        rememberOutput("store");
+        flash(`Stored as ${states.length}`);
+      } else {
+        const id = selectedStateId!;
+        const updated = states.map((state) => (state.id === id ? { ...state, workspace, updatedAt: now } : state));
+        if (!saveStates(updated)) {
+          window.alert("This browser's storage is full, so the state couldn't be updated.");
+          return;
+        }
+        states = updated;
+        await saveStateImages(id, png, stateScreenshotsChanged);
+        setThumb(id, png);
+        stateBaseline = JSON.stringify(workspace);
+        stateScreenshotsChanged = false;
+        rememberOutput("store");
+        flash(`State ${stateNumber(id)} updated`);
+      }
+      renderStatesBar();
+    } finally {
+      storing = false;
+      updateStoreButton();
+    }
+  }
+
+  /** Puts a workspace on screen: values, colours, crops, background and screenshots. */
+  async function applyWorkspace(workspace: Workspace, blobs: Partial<Record<Side, Blob>>, token: number): Promise<boolean> {
+    extractionRun += 1;
+    ocrProgress.hidden = true;
+    clearScreenshotSlots();
+    readings.clear();
+    for (const [id, reading] of workspace.readings) readings.set(id, reading);
+    deltaColors = workspace.deltaColors;
+    Object.assign(sticky, workspace.sticky);
+    previousForPair = workspace.previousForPair;
+    const background = backgrounds.find((candidate) => candidate.id === workspace.backgroundId);
+    if (background && background.id !== selectedBackground.id) chooseBackground(background);
+
+    const loaded = await Promise.all(SIDES.map((side) => {
+      const blob = blobs[side];
+      return blob ? showScreenshot(side, blob) : Promise.resolve(false);
+    }));
+    if (token !== switchToken) return false;
+    const both = loaded.every(Boolean) && detectCrops();
+    if (both) {
+      for (const side of SIDES) {
+        const crops = workspace.crops[side];
+        if (crops) cropRects[side] = crops;
+      }
+    }
+    setPasteTarget(screenshotBlobs.before && !screenshotBlobs.after ? "after" : "before");
+    if (readings.size > 0) {
+      reviewPanel.hidden = false;
+      updateCropViews();
+      updatePreviousOutputBar();
+      renderStatRows();
+    } else if (both) {
+      // New had screenshots but its reading hadn't finished: read them again.
+      reviewPanel.hidden = false;
+      updateCropViews();
+      void readAllStats();
+    } else {
+      reviewPanel.hidden = true;
+    }
+    draw();
+    return true;
+  }
+
+  /** Opens a stored state, or New (undefined). New's work is kept while a state is open. */
+  async function selectState(id: string | undefined, force = false): Promise<void> {
+    if (id === selectedStateId) return;
+    if (!force && stateIsChanged() && !window.confirm(
+      `Discard your changes to state ${stateNumber(selectedStateId)}?\n\nTo keep them, cancel and click Update first.`,
+    )) return;
+    const token = ++switchToken;
+    if (live()) newDraft = { workspace: captureWorkspace(), blobs: { ...screenshotBlobs }, previousImage: previousImageBlob };
+    selectedStateId = id;
+    stateBaseline = undefined;
+    stateScreenshotsChanged = false;
+    flashMessage = undefined;
+    renderStatesBar();
+
+    if (id === undefined) {
+      const draft = newDraft;
+      newDraft = undefined;
+      setPreviousImage(draft?.previousImage);
+      await applyWorkspace(draft?.workspace ?? {
+        readings: [], deltaColors: {}, crops: {}, backgroundId: selectedBackground.id,
+        sticky: loadSticky(), previousForPair: loadPreviousOutput(),
+      }, draft?.blobs ?? {}, token);
+      return;
+    }
+    const state = states.find((candidate) => candidate.id === id);
+    if (!state) return;
+    setPreviousImage(undefined);
+    const [before, after] = await Promise.all(SIDES.map((side) => loadImage(stateImageKey(id, side))));
+    if (token !== switchToken) return;
+    if (await applyWorkspace(structuredClone(state.workspace), { before, after }, token)) {
+      stateBaseline = JSON.stringify(captureWorkspace());
+      updateStoreButton();
+    }
+  }
+
+  let draggedStateId: string | undefined;
+
+  function renderStatesBar(): void {
+    for (const option of stateList.querySelectorAll(".state-option")) option.remove();
+    stateNewTile.setAttribute("aria-pressed", String(live()));
+    states.forEach((state, index) => {
+      const number = index + 1;
+      const option = document.createElement("div");
+      option.className = "state-option";
+      option.dataset.id = state.id;
+      option.draggable = true;
+      option.tabIndex = 0;
+      option.setAttribute("role", "button");
+      option.setAttribute("aria-pressed", String(state.id === selectedStateId));
+      option.setAttribute("aria-label", `Open state ${number}`);
+      option.title = `State ${number}: drag to reorder`;
+
+      const thumb = document.createElement("span");
+      thumb.className = "state-thumb";
+      const url = stateThumbs.get(state.id);
+      if (url) thumb.style.backgroundImage = `url("${url}")`;
+      const label = document.createElement("span");
+      label.className = "state-number";
+      label.textContent = String(number);
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.className = "state-remove";
+      remove.textContent = "×";
+      remove.setAttribute("aria-label", `Delete state ${number}`);
+      remove.title = `Delete state ${number}`;
+      remove.addEventListener("click", (event) => {
+        event.stopPropagation();
+        void deleteStates([state.id]);
+      });
+      option.append(thumb, label, remove);
+
+      option.addEventListener("click", () => void selectState(state.id));
+      option.addEventListener("keydown", (event) => {
+        if (event.target !== option || (event.key !== "Enter" && event.key !== " ")) return;
+        event.preventDefault();
+        void selectState(state.id);
+      });
+
+      // Drag to reorder: dropping on a tile's left half puts the dragged one before it.
+      const clearMarks = () => option.classList.remove("drop-before", "drop-after");
+      const dropsAfter = (event: DragEvent) => {
+        const bounds = option.getBoundingClientRect();
+        return event.clientX > bounds.left + bounds.width / 2;
+      };
+      option.addEventListener("dragstart", (event) => {
+        draggedStateId = state.id;
+        event.dataTransfer?.setData("text/plain", String(number));
+        if (event.dataTransfer) event.dataTransfer.effectAllowed = "move";
+        option.classList.add("is-dragging");
+      });
+      option.addEventListener("dragend", () => {
+        draggedStateId = undefined;
+        for (const tile of stateList.querySelectorAll(".state-option")) {
+          tile.classList.remove("is-dragging", "drop-before", "drop-after");
+        }
+      });
+      option.addEventListener("dragover", (event) => {
+        if (!draggedStateId || draggedStateId === state.id) return;
+        event.preventDefault();
+        if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
+        const after = dropsAfter(event);
+        option.classList.toggle("drop-after", after);
+        option.classList.toggle("drop-before", !after);
+      });
+      option.addEventListener("dragleave", clearMarks);
+      option.addEventListener("drop", (event) => {
+        clearMarks();
+        if (!draggedStateId || draggedStateId === state.id) return;
+        event.preventDefault();
+        const from = states.findIndex((candidate) => candidate.id === draggedStateId);
+        states = moveItem(states, from, index + (dropsAfter(event) ? 1 : 0));
+        saveStates(states);
+        renderStatesBar();
+        updateStoreButton();
+      });
+      stateList.append(option);
+    });
+    saveAllStatesButton.disabled = states.length === 0;
+    deleteAllStatesButton.disabled = states.length === 0;
+  }
+
+  async function deleteStates(ids: string[], all = false): Promise<void> {
+    const message = all
+      ? `Delete all ${ids.length} stored state${ids.length === 1 ? "" : "s"}?`
+      : `Delete state ${stateNumber(ids[0])}?`;
+    const detail = all
+      ? [
+        "Stat sheets, values and screenshots are removed from this browser, and everything starts fresh:",
+        "",
+        "• Fortune and Anvil Count go back to 0, and Shard is cleared",
+        "• The previous output becomes all 0s",
+        "• Change colors go back to their defaults",
+        "",
+        "This can't be undone.",
+      ].join("\n")
+      : "Stat sheets, values and screenshots are removed from this browser. This can't be undone.";
+    if (!window.confirm(`${message}\n\n${detail}`)) return;
+    const removed = new Set(ids);
+    states = states.filter((state) => !removed.has(state.id));
+    saveStates(states);
+    for (const id of ids) {
+      setThumb(id, undefined);
+      for (const part of ["output", ...SIDES] as const) void deleteImage(stateImageKey(id, part));
+    }
+    if (selectedStateId && removed.has(selectedStateId)) await selectState(undefined, true);
+    // Back on New, so the reset reaches the saved values and previous output, not a state's copy.
+    if (all) resetValues();
+    renderStatesBar();
+    updateStoreButton();
+  }
+
+  /** The parts of the File System Access API used here (Chrome and Edge have it). */
+  interface DirectoryHandle {
+    name: string;
+    getFileHandle(name: string, options: { create: boolean }): Promise<{
+      createWritable(): Promise<{ write(data: Blob): Promise<void>; close(): Promise<void> }>;
+    }>;
+  }
+  type DirectoryPicker = (options: { id?: string; mode: "readwrite" }) => Promise<DirectoryHandle>;
+
+  /** Saves every state's sheet as 1.png, 2.png, …: into a chosen folder, or as a zip. */
+  async function saveAllStates(): Promise<void> {
+    if (states.length === 0) return;
+    const showSaveLabel = (text: string) => {
+      saveAllStatesButton.textContent = text;
+      setTimeout(() => (saveAllStatesButton.textContent = "Save all"), 2500);
+    };
+    // Ask for the folder first, while the click still counts as the user's.
+    const picker = (window as unknown as { showDirectoryPicker?: DirectoryPicker }).showDirectoryPicker;
+    let folder: DirectoryHandle | undefined;
+    if (picker) {
+      try {
+        folder = await picker({ id: "stat-sheets", mode: "readwrite" });
+      } catch (error) {
+        if ((error as DOMException).name === "AbortError") return;
+      }
+    }
+    const files = (await Promise.all(states.map(async (state, index) => ({
+      name: `${index + 1}.png`,
+      blob: await loadImage(stateImageKey(state.id, "output")),
+    })))).filter((file): file is { name: string; blob: Blob } => file.blob !== undefined);
+    if (files.length === 0) return;
+    if (folder) {
+      try {
+        for (const file of files) {
+          const writable = await (await folder.getFileHandle(file.name, { create: true })).createWritable();
+          await writable.write(file.blob);
+          await writable.close();
+        }
+        showSaveLabel(`Saved ${files.length} ✓`);
+        return;
+      } catch {
+        // Writing was refused: fall back to a zip download.
+      }
+    }
+    const zip = createZip(await Promise.all(files.map(async (file) => ({
+      name: file.name,
+      data: new Uint8Array(await file.blob.arrayBuffer()),
+    }))));
+    downloadBlob(new Blob([zip], { type: "application/zip" }), "stat-sheets.zip");
+    showSaveLabel(`Saved ${files.length} ✓`);
+  }
+
+  stateNewTile.addEventListener("click", () => void selectState(undefined));
+  storeStateButton.addEventListener("click", () => void storeOrUpdateState());
+  saveAllStatesButton.addEventListener("click", () => void saveAllStates());
+  deleteAllStatesButton.addEventListener("click", () => void deleteStates(states.map((state) => state.id), true));
+
   // ---------- Startup ----------
 
   await loadOutputFont(`${import.meta.env.BASE_URL}fonts/NavineDemo-SemiCondensedItalic.ttf`);
@@ -1923,6 +2428,9 @@ async function initialize(): Promise<void> {
   renderBackgroundPicker();
   chooseBackground(selectedBackground);
   setPasteTarget("before");
+  renderStatesBar();
+  await Promise.all(states.map(async (state) => setThumb(state.id, await loadImage(stateImageKey(state.id, "output")))));
+  renderStatesBar();
 }
 
 void initialize();

@@ -53,3 +53,20 @@ describe("Shard: the game's count, drawn 100 less", () => {
     expect(drawn("shard", "", "")).toBe("5");
   });
 });
+
+describe("Anvil Count: a standing count and an optional new one", () => {
+  it("draws the standing count alone when After is blank", () => {
+    expect(sheetPair("anvilCount", "13", "")).toEqual({ before: "13", after: "13" });
+    expect(drawn("anvilCount", "13", "")).toBe("13");
+  });
+
+  it("draws the new count and its change when After is filled", () => {
+    expect(drawn("anvilCount", "13", "16")).toBe("16 (+3)");
+    expect(describeDelta("anvilCount", sheetPair("anvilCount", "13", "16"))).toBe("(+3)");
+  });
+
+  it("draws beside the shard as usual", () => {
+    const values = { shard: sheetPair("shard", "215", ""), anvilCount: sheetPair("anvilCount", "13", "") };
+    expect(buildSlotRuns("anvilCount", values, {}).map((run) => run.text).join("")).toBe("115% | 13");
+  });
+});

@@ -28,6 +28,7 @@ export function shardFromSheet(raw: string): string {
  * A row's two fields as the sheet draws them:
  * - fortune: Before is the current Fortune, After the increment; drawn "4000 (+2000)";
  * - shard: game counts less 100, a blank After meaning no change (After = Before);
+ * - anvilCount: a blank After means no change (After = Before);
  * - anything else: as entered.
  */
 export function sheetPair(id: string, before: string, after: string): StatPair {
@@ -40,5 +41,6 @@ export function sheetPair(id: string, before: string, after: string): StatPair {
     return { before: String(total - increment), after: String(total) };
   }
   if (id === "shard") return { before: shardToSheet(from), after: shardToSheet(to || from) };
+  if (id === "anvilCount") return { before: from, after: to || from };
   return { before: from, after: to };
 }
