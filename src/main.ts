@@ -1523,6 +1523,23 @@ async function initialize(): Promise<void> {
    * when the Before panel is collapsed, into the Before stats it doesn't show. Anything typed
    * for this pair is left alone.
    */
+  /**
+   * A top stat the After screenshot doesn't show (collapsed panel) takes this pair's Before
+   * value: read, or itself filled from the previous output. Anything typed stays.
+   * True when it changed.
+   */
+  function syncHiddenAfter(id: string): boolean {
+    const reading = readings.get(id);
+    if (!reading?.after.hidden || reading.after.edited) return false;
+    const value = reading.before.value.trim();
+    const next: StatReading = value
+      ? { value, confidence: 1, hidden: true, fromPrevious: true }
+      : { value: "", confidence: 0, hidden: true };
+    if (next.value === reading.after.value && next.fromPrevious === reading.after.fromPrevious) return false;
+    reading.after = next;
+    return true;
+  }
+
   function fillFromPrevious(): void {
     for (const id of TOP_PANEL_STATS) {
       const reading = readings.get(id);
@@ -1532,6 +1549,7 @@ async function initialize(): Promise<void> {
         ? { value, confidence: 1, hidden: true, fromPrevious: true }
         : { value: "", confidence: 0, hidden: true };
     }
+    for (const id of TOP_PANEL_STATS) syncHiddenAfter(id);
     // With nothing saved for Fortune or Shard, Before comes from the previous sheet: its
     // Fortune total, and its Shard as the game counts it (the sheet's 115% is a count of 215).
     for (const id of MANUAL_STATS) {
@@ -1764,6 +1782,8 @@ async function initialize(): Promise<void> {
       };
       colorButton.addEventListener("click", () => openColorPopover(colorButton, id, applyColor));
 
+      /** Redraws a field from its reading, for when another field changes it. */
+      const refreshField: Partial<Record<Side, () => void>> = {};
       const inputs = SIDES.map((side) => {
         const input = document.createElement("input");
         input.type = "text";
@@ -1787,7 +1807,9 @@ async function initialize(): Promise<void> {
             ? "Edited by you"
             : reading[side].fromPrevious
               ? reading[side].hidden
-                ? `Not in the ${side} screenshot (stat panel collapsed); filled from your previous output`
+                ? side === "after"
+                  ? "Not in the After screenshot (stat panel collapsed); same as Before"
+                  : "Not in the Before screenshot (stat panel collapsed); filled from your previous output"
                 : "Filled from your previous output (its After value)"
             : reading[side].kept
               ? "Saved value"
@@ -1802,9 +1824,15 @@ async function initialize(): Promise<void> {
                 : `OCR confidence ${Math.round(reading[side].confidence * 100)}%`;
         };
         applyState();
+        refreshField[side] = () => {
+          input.value = reading[side].value;
+          applyState();
+        };
         input.addEventListener("input", () => {
           reading[side] = { value: input.value.trim(), confidence: 1, edited: true };
           if (isSticky(id)) setSticky(id, side, input.value.trim());
+          // A hidden After that copies Before follows it.
+          if (side === "before" && syncHiddenAfter(id)) refreshField.after?.();
           applyState();
           updateChange();
           updateReviewStatus();
