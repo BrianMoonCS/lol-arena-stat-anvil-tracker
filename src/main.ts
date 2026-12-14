@@ -33,7 +33,7 @@ import {
   HEALTH_CHARACTERS,
   parseAnvilCount,
   readHealth,
-  readValueRegion,
+  readAnvilValue,
   type ExtractedStat,
 } from "./core/ocr-layout";
 import {
@@ -1200,7 +1200,7 @@ async function initialize(): Promise<void> {
       width: (detection.valueRect.width / autoRect.width) * currentRect.width,
       height: (detection.valueRect.height / autoRect.height) * currentRect.height,
     });
-    const reading = await readValueRegion(
+    const reading = await readAnvilValue(
       image,
       toPixelRect(valueRect, image.width, image.height),
       (part) => recognizeOcrPixels(worker, part),

@@ -239,6 +239,97 @@ export const EXAMPLE_PAIRS: ExamplePair[] = [
   },
 ];
 
+/** Builds a truth record for a panel; `top` is undefined when the top half is collapsed. */
+function panel(
+  top: [heal: string, armorPen: string, magicPen: string, omnivamp: string, tenacity: string] | undefined,
+  bottom: [ad: string, ap: string, armor: string, mr: string, as: string, ah: string, crit: string, ms: string],
+): Record<string, string> {
+  const [healAndShieldPower, armorPenetration, magicPenetration, omnivamp, tenacity] = top ?? ["", "", "", "", ""];
+  const [attackDamage, abilityPower, armor, magicResistance, attackSpeed, abilityHaste, criticalStrikeChance, movementSpeed] = bottom;
+  return {
+    healAndShieldPower, armorPenetration, magicPenetration, omnivamp, tenacity,
+    attackDamage, abilityPower, armor, magicResistance, attackSpeed, abilityHaste, criticalStrikeChance, movementSpeed,
+  };
+}
+
+export interface ExampleScreenshot {
+  file: string;
+  /** What made it hard for the crop detection before it was fixed. */
+  note: string;
+  /** anvilCount "" means the screenshot has no anvil icon. */
+  truth: SideTruth;
+  /**
+   * Values too small to read reliably. Each must come back flagged for the user (confidence
+   * 0) rather than as a wrong value that looks fine.
+   */
+  flagged?: string[];
+}
+
+/**
+ * Single screenshots in tests/fixtures/screenshots, with hand-verified values, that the
+ * automatic crops used to get wrong. Kept out of public/ so they don't ship with the site.
+ */
+export const EXAMPLE_SCREENSHOTS: ExampleScreenshot[] = [
+  {
+    file: "image1.png", note: "damaged Health bar, LEVEL UP prompt",
+    truth: { stats: panel(undefined, ["369", "40", "102", "60", "0.81", "40", "52%", "388"]), anvilCount: "11", health: "2506" },
+  },
+  {
+    file: "image3.png", note: "damaged Health bar",
+    truth: { stats: panel(["0%", "30|0%", "0|0%", "30%", "2%"], ["1017", "260", "130", "65", "0.85", "100", "51%", "387"]), anvilCount: "22", health: "2864" },
+  },
+  {
+    file: "image4.png", note: "sandy scenery around the panel",
+    truth: { stats: panel(undefined, ["1191", "260", "136", "68", "0.87", "100", "86%", "387"]), anvilCount: "22", health: "3048" },
+  },
+  {
+    file: "image5.png", note: "max health past the green part of the bar",
+    truth: { stats: panel(["0%", "201|0%", "0|0%", "34%", "5%"], ["3025", "469", "178", "101", "0.90", "156", "100%", "453"]), anvilCount: "44", health: "5326" },
+  },
+  {
+    file: "image6.png", note: "sandy scenery, max health past the green",
+    truth: { stats: panel(undefined, ["3078", "469", "185", "104", "0.92", "156", "100%", "453"]), anvilCount: "44", health: "5560" },
+  },
+  {
+    file: "image7.png", note: "grey (not gold) border, no anvil icon",
+    truth: { stats: panel(undefined, ["56", "0", "35", "37", "0.65", "20", "50%", "330"]), anvilCount: "", health: "1031" },
+  },
+  {
+    file: "image8.png", note: "grey border, dark scenery",
+    truth: { stats: panel(undefined, ["56", "0", "65", "67", "0.81", "20", "50%", "330"]), anvilCount: "1", health: "1031" },
+  },
+  {
+    file: "image9.png", note: "very small capture (panel ~115 px wide)",
+    // Its "%" signs are a few loose pixels; "0|0%" comes back as "0|".
+    flagged: ["armorPenetration"],
+    truth: { stats: panel(["0%", "0|0%", "45|0%", "0%", "0%"], ["139", "409", "119", "92", "1.29", "125", "100%", "345"]), anvilCount: "19", health: "3043" },
+  },
+  {
+    file: "image10.png", note: "shop bar overlapping the panel top",
+    truth: { stats: panel(["0%", "0|0%", "45|18%", "0%", "0%"], ["145", "461", "132", "97", "1.33", "125", "100%", "345"]), anvilCount: "22", health: "3411" },
+  },
+  {
+    file: "image12.png", note: "tooltip and scenery around the panel",
+    truth: { stats: panel(["0%", "0|0%", "75|18%", "0%", "0%"], ["186", "576", "145", "103", "1.43", "165", "100%", "345"]), anvilCount: "34", health: "4193" },
+  },
+  {
+    file: "image13.png", note: "panel at the very left edge, red scenery",
+    truth: { stats: panel(undefined, ["68", "25", "51", "45", "0.72", "0", "0%", "428"]), anvilCount: "1", health: "942" },
+  },
+  {
+    file: "image14.png", note: "DPS overlay left of the panel, green scenery",
+    truth: { stats: panel(["0%", "0|0%", "30|0%", "50%", "5%"], ["115", "248", "322", "264", "1.53", "169", "0%", "390"]), anvilCount: "22", health: "4662" },
+  },
+  {
+    file: "image15.png", note: "collapsed panel",
+    truth: { stats: panel(undefined, ["97", "40", "260", "93", "1.69", "45", "0%", "352"]), anvilCount: "6", health: "2428" },
+  },
+  {
+    file: "image16.png", note: "sandy scenery, LEVEL UP prompt",
+    truth: { stats: panel(undefined, ["306", "662", "414", "115", "2.47", "75", "0%", "352"]), anvilCount: "14", health: "3013" },
+  },
+];
+
 export interface LoadedScreenshot {
   image: PixelImage;
   panel: PixelRect;
@@ -247,9 +338,16 @@ export interface LoadedScreenshot {
   anvilValue: PixelRect;
 }
 
+const SCREENSHOT_FOLDERS = {
+  /** The example pairs, which the app also serves for "Load example pair". */
+  public: "../../public/screenshots/",
+  /** Test-only screenshots (EXAMPLE_SCREENSHOTS). */
+  fixtures: "../fixtures/screenshots/",
+} as const;
+
 /** Loads one screenshot and runs the same detection the app does. */
-export function loadScreenshot(file: string): LoadedScreenshot {
-  const image = readPng(fileURLToPath(new URL(`../../public/screenshots/${file}`, import.meta.url)));
+export function loadScreenshot(file: string, folder: keyof typeof SCREENSHOT_FOLDERS = "public"): LoadedScreenshot {
+  const image = readPng(fileURLToPath(new URL(`${SCREENSHOT_FOLDERS[folder]}${file}`, import.meta.url)));
   const stats = detectStatPanel(image as ImageData);
   const healthRect = detectHealthBar(image as ImageData, stats.rect).rect;
   const anvil = detectAnvilCounter(image as ImageData, stats.rect, healthRect);

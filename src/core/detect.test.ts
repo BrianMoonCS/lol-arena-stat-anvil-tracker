@@ -3,6 +3,7 @@ import {
   detectAnvilCounter,
   detectHealthBar,
   detectStatWindow,
+  panelBorderCandidates,
 } from "./detect";
 import type { CropRect } from "./crop";
 
@@ -66,6 +67,21 @@ describe("automatic screenshot crop detection", () => {
       expect(detection.method).toBe("left-panel");
       expect(Math.round(detection.rect.x * image.width)).toBe(borderX - 1);
     }
+  });
+
+  it("finds a grey panel border beside the dark interior, not sandy scenery", () => {
+    // Sandy, gold-ish scenery used to read as dozens of "gold borders".
+    const image = makeImage(400, 200, [170, 150, 100]);
+    for (let x = 0; x < 400; x += 4) paintRect(image, x, 0, x + 1, 200, [200, 170, 90]);
+    paintRect(image, 60, 80, 61, 190, [130, 128, 112]);
+    paintRect(image, 61, 80, 62, 190, [104, 100, 82]);
+    paintRect(image, 62, 80, 180, 190, [12, 26, 22]);
+
+    const candidates = panelBorderCandidates(image);
+    expect(candidates).toHaveLength(1);
+    expect(candidates[0]!.left).toBe(59);
+    expect(candidates[0]!.top).toBe(80);
+    expect(candidates[0]!.bottom).toBe(190);
   });
 
   it("finds the long green Health bar to the right of the stat panel", () => {

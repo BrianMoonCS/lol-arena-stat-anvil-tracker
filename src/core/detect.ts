@@ -1,5 +1,5 @@
 import { clampCropRect, initialCropRect, initialHealthCropRect, type CropRect } from "./crop";
-import { locatePanel } from "./ocr-layout";
+import { locatePanel, type PanelLocation } from "./ocr-layout";
 
 export interface CropDetection {
   rect: CropRect;
@@ -249,6 +249,17 @@ export function detectStatWindow(image: ImageData): CropDetection {
   };
 }
 
+/**
+ * The Health bar's green. Its shading runs from about G 70 (left, dim) to G 220 (right), so
+ * this tests saturation rather than brightness: pale-green scenery has G only ~1.3x R and B.
+ */
+function isHealthGreen(red: number, green: number, blue: number): boolean {
+  return green > 60 && green > red * 1.5 && green > blue * 1.5;
+}
+
+/** The Health bar's full length (green plus empty part), in stat panel widths. */
+const FULL_BAR_IN_PANEL_WIDTHS = 1.97;
+
 export function detectHealthBar(
   image: ImageData,
   statWindow: CropRect,
@@ -266,7 +277,7 @@ export function detectHealthBar(
       const red = image.data[index]!;
       const green = image.data[index + 1]!;
       const blue = image.data[index + 2]!;
-      if (green > 105 && green > red * 1.22 && green > blue * 1.12) count += 1;
+      if (isHealthGreen(red, green, blue)) count += 1;
     }
     if (count >= rowThreshold) greenRows.push({ y, count });
   }
@@ -303,7 +314,7 @@ export function detectHealthBar(
       const red = image.data[index]!;
       const green = image.data[index + 1]!;
       const blue = image.data[index + 2]!;
-      if (green > 105 && green > red * 1.22 && green > blue * 1.12) columnCounts[x] += 1;
+      if (isHealthGreen(red, green, blue)) columnCounts[x] += 1;
     }
   }
 
@@ -345,7 +356,12 @@ export function detectHealthBar(
   }
 
   const left = bestSegment.left;
-  const right = bestSegment.right;
+  // The green only reaches as far as current health; "current / max" is centred on the whole
+  // bar, so a damaged bar's text runs on over the dark empty part. The full bar is ~1.97 panel
+  // widths on every capture; reaching past it only takes in the regen text ("+2.3"), which the
+  // health reader drops as a separate word.
+  const fullBarRight = Math.round(left + statWindow.width * width * FULL_BAR_IN_PANEL_WIDTHS);
+  const right = Math.min(width - 1, Math.max(bestSegment.right, fullBarRight));
   const paddingX = Math.max(3, Math.round(width * 0.008));
   const paddingY = Math.max(2, Math.round(height * 0.012));
   const rect = clampCropRect({
@@ -378,7 +394,8 @@ export function detectAnvilCounter(
       const red = image.data[index]!;
       const green = image.data[index + 1]!;
       const blue = image.data[index + 2]!;
-      if (green > 90 && green > red * 1.18 && green > blue * 1.15) {
+      // The icon is a vivid yellow-green with almost no blue; pale-green scenery has G only ~1.3x B.
+      if (green > 90 && green > red * 1.18 && green > blue * 1.6) {
         mask[y * regionWidth + x] = 1;
       }
     }
@@ -476,56 +493,107 @@ export function detectAnvilCounter(
   return { rect: reviewRect, valueRect, confidence, method: "anvil-counter" };
 }
 
+export interface BorderCandidate {
+  /** The panel's left edge: one pixel left of the border line, as the value boxes expect. */
+  left: number;
+  /** Rows the border runs through (top inclusive, bottom exclusive). */
+  top: number;
+  bottom: number;
+}
+
+/** Brightest light-border column must stand this far above the panel's dark interior. */
+const BORDER_MIN_LUMINANCE = 75;
+const INTERIOR_MAX_LUMINANCE = 60;
+
 /**
- * Columns that look like the panel's gold left border: the longest vertical runs of gold or
- * white pixels in the left half of the image, leftmost first.
+ * Columns that look like the panel's left border: a thin light line (gold, grey or white, by
+ * the game's lighting) with the panel's dark interior immediately to its right, running down a
+ * long stretch of the image. Sandy or stone scenery is light but has no dark interior beside
+ * it, and a grey border isn't "gold", which is what fooled the old colour-only search.
+ * Longest runs first.
  */
-function goldBorderCandidates(image: ImageData): number[] {
-  const runs: number[] = [];
-  for (let x = 0; x < Math.floor(image.width * 0.5); x += 1) {
-    let run = 0;
-    let longest = 0;
-    for (let y = 0; y < image.height; y += 1) {
-      const index = (y * image.width + x) * 4;
-      const red = image.data[index]!;
-      const green = image.data[index + 1]!;
-      const blue = image.data[index + 2]!;
-      const isGold = red > 85 && green > 60 && red > green * 1.02 && green > blue * 1.04;
-      const isWhite = red > 165 && green > 155 && blue > 135;
-      run = isGold || isWhite ? run + 1 : 0;
-      longest = Math.max(longest, run);
+export function panelBorderCandidates(image: ImageData): BorderCandidate[] {
+  const { width, height } = image;
+  const maxX = Math.floor(width * 0.5);
+  const lum = (x: number, y: number) => luminance(image, x, y);
+  const isBorder = (x: number, y: number) => {
+    const edge = lum(x, y);
+    if (edge < BORDER_MIN_LUMINANCE || lum(x + 1, y) >= edge) return false;
+    for (let offset = 2; offset <= 4; offset += 1) {
+      const inside = lum(x + offset, y);
+      if (inside > INTERIOR_MAX_LUMINANCE || edge - inside < 40) return false;
     }
-    runs.push(longest);
+    return true;
+  };
+
+  // Longest vertical run per column, bridging the odd row where a divider or icon touches it.
+  const maxGap = Math.max(3, Math.round(height * 0.012));
+  const runs: Array<{ length: number; top: number; bottom: number }> = [];
+  for (let x = 0; x < maxX; x += 1) {
+    let best = { length: 0, top: 0, bottom: 0 };
+    let start = -1;
+    let last = -1;
+    let count = 0;
+    for (let y = 0; y < height; y += 1) {
+      if (!isBorder(x, y)) continue;
+      if (start < 0 || y - last > maxGap) {
+        start = y;
+        count = 0;
+      }
+      last = y;
+      count += 1;
+      if (count > best.length) best = { length: count, top: start, bottom: y + 1 };
+    }
+    runs.push(best);
   }
-  const strongest = Math.max(0, ...runs);
-  const candidates: number[] = [];
-  runs.forEach((run, x) => {
-    if (run < Math.max(15, strongest * 0.4)) return;
-    if (candidates.length > 0 && x - candidates[candidates.length - 1]! <= 3) return;
-    candidates.push(x);
-  });
-  return candidates;
+
+  const minRun = Math.max(20, Math.round(height * 0.12));
+  const candidates: Array<BorderCandidate & { length: number }> = [];
+  for (let x = 0; x < maxX; x += 1) {
+    const run = runs[x]!;
+    if (run.length < minRun) continue;
+    // A 2-3 px border qualifies on several neighbouring columns: keep one, at its left edge.
+    const previous = candidates[candidates.length - 1];
+    if (previous && x - previous.left <= 4) {
+      if (run.length > previous.length) Object.assign(previous, { length: run.length, top: run.top, bottom: run.bottom });
+      continue;
+    }
+    candidates.push({ left: Math.max(0, x - 1), ...run });
+  }
+  return candidates
+    .sort((a, b) => b.length - a.length)
+    .map(({ left, top, bottom }) => ({ left, top, bottom }));
 }
 
 /** Panel widths to try when nothing else gives the scale; the rows then give the real width. */
 const PANEL_WIDTH_GUESSES = [110, 150, 190, 240, 300, 380];
 
+/** The rows found sit beside the border: the border runs down most of the bottom block. */
+function borderSpansRows(border: BorderCandidate, location: PanelLocation): boolean {
+  const rows = location.rows[0];
+  const top = rows[4]!.center - location.pitch * 0.5;
+  const bottom = rows[7]!.center + location.pitch * 0.5;
+  const overlap = Math.min(bottom, border.bottom) - Math.max(top, border.top);
+  return overlap >= (bottom - top) * 0.75;
+}
+
 /**
- * Finds the stat panel. First tries the left-edge detector (good for tight crops of the HUD);
- * when that fails, as with a short collapsed panel surrounded by game scene, tries each gold
- * vertical line as the left border. Either way the rows, scale and top/bottom borders come from
- * the text (see locatePanel), which handles cut-off borders and a collapsed top half.
+ * Finds the stat panel. Tries each left border line first (see panelBorderCandidates), keeping
+ * only a result whose rows sit beside that border, since text rows alone also turn up from a
+ * wrong left edge (the other column, or scenery). Then falls back to the left-edge detector,
+ * for tight crops whose border is cut off. Either way the rows, scale and top/bottom borders
+ * come from the text (see locatePanel), which handles cut-off borders and a collapsed top half.
  */
 export function detectStatPanel(image: ImageData): CropDetection {
   const window = detectStatWindow(image);
-  const attempts: Array<{ left: number; width: number }> = [];
-  if (window.edges) attempts.push({ left: window.edges.left, width: window.edges.right - window.edges.left });
-  for (const left of goldBorderCandidates(image)) {
-    for (const width of PANEL_WIDTH_GUESSES) attempts.push({ left: Math.max(0, left - 1), width });
+  const attempts: Array<{ left: number; width: number; border?: BorderCandidate }> = [];
+  for (const border of panelBorderCandidates(image)) {
+    for (const width of PANEL_WIDTH_GUESSES) attempts.push({ left: border.left, width, border });
   }
-  for (const { left, width } of attempts) {
+  if (window.edges) attempts.push({ left: window.edges.left, width: window.edges.right - window.edges.left });
+  for (const { left, width, border } of attempts) {
     const location = locatePanel(image, { x: left, y: 0, width, height: image.height });
-    if (!location) continue;
+    if (!location || (border && !borderSpansRows(border, location))) continue;
     const { rect } = location;
     return {
       rect: clampCropRect({

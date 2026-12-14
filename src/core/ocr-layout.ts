@@ -28,7 +28,9 @@ const VALUE_BOXES: Record<string, Omit<PanelValueRegion, "id" | "width" | "heigh
 }> = {
   healAndShieldPower: { x: 0.64, y: 0.012, width: 0.3, height: 0.095 },
   armorPenetration: { x: 0.18, y: 0.125, width: 0.35, height: 0.095 },
-  magicPenetration: { x: 0.64, y: 0.125, width: 0.3, height: 0.095 },
+  // "45 | 18%" is the longest value and reaches nearer the border; with the usual 0.3 its "%"
+  // was clipped and read as "7%". The border itself touches the box edges and is dropped.
+  magicPenetration: { x: 0.64, y: 0.125, width: 0.34, height: 0.095 },
   omnivamp: { x: 0.64, y: 0.238, width: 0.3, height: 0.095 },
   tenacity: { x: 0.64, y: 0.352, width: 0.3, height: 0.095 },
   attackDamage: { x: 0.18, y: 0.526, width: 0.35, height: 0.095 },
@@ -117,7 +119,9 @@ function textBands(image: PixelImage, left: number, right: number, top: number, 
     for (let x = Math.max(0, left); x < Math.min(image.width, right); x += 1) {
       if (pixelLuminance(image, x, y) > TEXT_LUMINANCE) bright += 1;
     }
-    if (bright < 2) continue;
+    // One pixel is enough: on a small capture a "1" is a one-pixel stroke, and requiring two
+    // split "1.29" into slivers too short to count as a row. Stray specks still drop out below.
+    if (bright < 1) continue;
     const previous = bands[bands.length - 1];
     if (previous && y - previous.bottom <= 2) previous.bottom = y;
     else bands.push({ top: y, bottom: y });
@@ -248,21 +252,27 @@ export function locatePanel(image: PixelImage, region: PixelRect): PanelLocation
 /** Value boxes in image pixels, for the rows the screenshot shows. */
 export function panelValueRegions(location: PanelLocation): PanelValueRegion[] {
   const regions: PanelValueRegion[] = [];
+  // A compound row's "|" runs taller than its digits and can set the row's measured height
+  // (22 px against 14 px digits). A box padded from that is so tall that the digits fall
+  // under the preprocessor's minimum-height cut, so size every box from the typical row.
+  const heights = location.rows.flat().filter((row): row is PanelRow => !!row).map((row) => row.height).sort((a, b) => a - b);
+  const typicalHeight = heights[Math.floor((heights.length - 1) / 2)]!;
   for (const { id, row, column } of PANEL_STAT_CELLS) {
     const panelRow = location.rows[column][row];
     if (!panelRow) continue;
     const box = VALUE_BOXES[id]!;
+    const textHeight = Math.min(panelRow.height, Math.round(typicalHeight * 1.15));
     // Generous room above and below so a row that is off by a few pixels never clips the
     // text against the box edge (shapes touching an edge are dropped as portrait frame).
     // Rows are ~2.3 text heights apart, so this still stays clear of neighbouring rows.
-    const padding = Math.max(3, Math.round(panelRow.height * 0.6));
-    const top = Math.round(panelRow.center - panelRow.height / 2) - padding;
+    const padding = Math.max(3, Math.round(textHeight * 0.6));
+    const top = Math.round(panelRow.center - textHeight / 2) - padding;
     regions.push({
       id,
       x: Math.round(location.left + box.x * location.width),
       y: top,
       width: Math.max(1, Math.round(box.width * location.width)),
-      height: panelRow.height + padding * 2,
+      height: textHeight + padding * 2,
     });
   }
   return regions;
@@ -321,7 +331,7 @@ export async function readHealth(
   region: PixelRect,
   recognize: PixelRecognizer,
 ): Promise<RecognizedText | undefined> {
-  const [text] = preprocessValueRegion(source, region, { wordGap: 2.5, textSignal: "white" });
+  const [text] = preprocessValueRegion(source, region, { wordGap: 2.5, textSignal: "white", splitVerticalLines: true });
   return parseHealth(await recognize(text!));
 }
 
@@ -341,6 +351,43 @@ export async function readValueRegion(
     value: readings.map((reading) => normalizeOcrText(reading.value)).join("|"),
     confidence: Math.max(0, Math.min(1, ...readings.map((reading) => reading.confidence))),
   };
+}
+
+/**
+ * Ways to isolate the Anvil count's digits. Each fails on a different capture: plain
+ * thresholding takes in the icon's light frame as one more digit ("6" as "61"); dropping
+ * shapes on the box edge loses a "1" that touches it; whiteness alone or a high threshold
+ * thins digits anti-aliased into the green icon. They rarely fail on the same capture.
+ */
+const ANVIL_READS: PreprocessOptions[] = [
+  {},
+  { dropEdgeShapes: true },
+  { textSignal: "white", minThreshold: 150 },
+  { minThreshold: 170 },
+];
+
+/**
+ * Reads the Anvil count by majority over several clean-ups of its value box (ANVIL_READS).
+ * Only well-formed counts vote; ties go to the earlier read. A count only one read gave,
+ * while others disagree, comes back with low confidence so the user is asked to check it.
+ */
+export async function readAnvilValue(
+  source: PixelImage,
+  region: PixelRect,
+  recognize: PixelRecognizer,
+): Promise<RecognizedText> {
+  const readings: RecognizedText[] = [];
+  for (const options of ANVIL_READS) {
+    readings.push(await readValueRegion(source, region, recognize, false, options));
+  }
+  const counts = readings.filter((reading) => /^\d{1,3}$/.test(reading.value));
+  if (counts.length === 0) return readings[0]!;
+  const votes = new Map<string, RecognizedText[]>();
+  for (const reading of counts) votes.set(reading.value, [...(votes.get(reading.value) ?? []), reading]);
+  const [value, agreeing] = [...votes.entries()].reduce((best, entry) => entry[1].length > best[1].length ? entry : best);
+  const confidence = Math.max(...agreeing.map((reading) => reading.confidence));
+  const contested = agreeing.length === 1 && counts.length > 1;
+  return { value, confidence: contested ? Math.min(confidence, 0.5) : confidence };
 }
 
 /**

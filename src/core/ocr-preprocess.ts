@@ -18,6 +18,14 @@ export interface PreprocessOptions {
    * panel boxes; values sit inside their padded box), then re-threshold without them.
    */
   dropEdgeShapes?: boolean;
+  /**
+   * Cut thin vertical lines out of shapes too tall to be text, keeping the digits they cross.
+   * The Health bar draws a bright marker where the green ends, which can run straight through
+   * the max-health number and fuse two digits into one tall shape.
+   */
+  splitVerticalLines?: boolean;
+  /** Lowest text threshold allowed (0-255 in the text signal). Default 110. */
+  minThreshold?: number;
 }
 
 function otsuThreshold(values: Float32Array): number {
@@ -119,7 +127,7 @@ export function preprocessValueRegion(
   const excluded = new Uint8Array(width * height);
   const buildMask = () => {
     const kept = luminance.filter((_, index) => !excluded[index]);
-    const threshold = Math.max(110, otsuThreshold(kept.length > 0 ? kept : luminance));
+    const threshold = Math.max(options.minThreshold ?? 110, otsuThreshold(kept.length > 0 ? kept : luminance));
     const mask = new Uint8Array(width * height);
     for (let i = 0; i < mask.length; i += 1) {
       // Stat text is white, grey or gold, never green; this keeps the anvil icon out of its count.
@@ -219,7 +227,7 @@ export function preprocessValueRegion(
   const heightOf = (component: Component) => component.maxY - component.minY + 1;
   const widthOf = (component: Component) => component.maxX - component.minX + 1;
   const components = allComponents.filter((component) =>
-    heightOf(component) >= height * 0.3 && component.pixels.length >= 4);
+    heightOf(component) >= height * 0.25 && component.pixels.length >= 4);
   const empty = () => compound ? [blankCanvas(padding), blankCanvas(padding)] : [blankCanvas(padding)];
   if (components.length === 0) return empty();
 
@@ -227,9 +235,41 @@ export function preprocessValueRegion(
   // panel borders are much taller (or flatter) than the text, so they drop out here.
   const heights = components.map(heightOf).sort((a, b) => a - b);
   const textHeight = heights[Math.floor((heights.length - 1) / 2)]!;
-  const glyphs = components
-    .filter((component) => heightOf(component) >= textHeight * 0.6 && heightOf(component) <= textHeight * 1.45)
-    .sort((a, b) => a.minX - b.minX);
+  const isGlyphHeight = (component: Component) =>
+    heightOf(component) >= textHeight * 0.6 && heightOf(component) <= textHeight * 1.45;
+  const candidates = [...components];
+  if (options.splitVerticalLines) {
+    for (const tall of components.filter((component) => heightOf(component) > textHeight * 1.45)) {
+      const pieceMask = new Uint8Array(width * height);
+      for (const pixel of tall.pixels) pieceMask[pixel] = 1;
+      // No digit stroke runs much past the text height; the marker line does. Erase its runs
+      // and the column either side (its soft edges), then keep the digit-sized pieces left.
+      const longest = Math.ceil(textHeight * 1.2);
+      const erase: Array<[number, number, number]> = [];
+      for (let x = tall.minX; x <= tall.maxX; x += 1) {
+        let start = -1;
+        for (let y = tall.minY; y <= tall.maxY + 1; y += 1) {
+          const on = y <= tall.maxY && pieceMask[y * width + x] === 1;
+          if (on && start < 0) start = y;
+          if (!on && start >= 0) {
+            if (y - start >= longest) erase.push([x, start, y]);
+            start = -1;
+          }
+        }
+      }
+      for (const [x, top, bottom] of erase) {
+        for (let dx = -1; dx <= 1; dx += 1) {
+          if (x + dx < 0 || x + dx >= width) continue;
+          for (let y = top; y < bottom; y += 1) pieceMask[y * width + x + dx] = 0;
+        }
+      }
+      if (erase.length === 0) continue;
+      const pieces = connectedComponents(pieceMask, width, height).filter((piece) => piece.pixels.length >= 4);
+      candidates.push(...pieces.filter(isGlyphHeight));
+      allComponents.push(...pieces);
+    }
+  }
+  const glyphs = candidates.filter(isGlyphHeight).sort((a, b) => a.minX - b.minX);
   if (glyphs.length === 0) return empty();
 
   // Keep the leftmost horizontal run; a wide gap means we've left the number.

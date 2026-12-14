@@ -9,11 +9,11 @@ import {
   extractPanelStats,
   HEALTH_CHARACTERS,
   parseAnvilCount,
+  readAnvilValue,
   readHealth,
-  readValueRegion,
   type PixelRecognizer,
 } from "../src/core/ocr-layout";
-import { EXAMPLE_PAIRS, loadScreenshot, type Side } from "./support/fixtures";
+import { EXAMPLE_PAIRS, EXAMPLE_SCREENSHOTS, loadScreenshot, type Side } from "./support/fixtures";
 import { encodePng } from "./support/png";
 
 let worker: Awaited<ReturnType<typeof createWorker>>;
@@ -44,28 +44,47 @@ const recognizeWith = (characters: string): PixelRecognizer => async (image) => 
 };
 const recognize = recognizeWith(STAT_CHARACTERS);
 
-it.each(EXAMPLE_PAIRS)("reads every visible value in the $name pair exactly", async ({ name, files, truth }) => {
+/** Reads one screenshot as the app does and returns a report line per value, plus the misses. */
+async function readScreenshot(
+  file: string,
+  label: string,
+  truth: (typeof EXAMPLE_SCREENSHOTS)[number]["truth"],
+  flagged: string[] = [],
+  folder: "public" | "fixtures" = "public",
+) {
   const lines: string[] = [];
   const misses: string[] = [];
-  for (const side of ["before", "after"] as Side[]) {
-    const { image, panel, anvilValue, health: healthRect } = loadScreenshot(files[side]);
-    const stats = await extractPanelStats(image, panel, recognize);
-    const anvil = await readValueRegion(image, anvilValue, recognize);
-    const health = await readHealth(image, healthRect, recognizeWith(HEALTH_CHARACTERS))
-      ?? { value: "(unparsed)", confidence: 0 };
-    const readings = [
-      ...stats.map((stat) => ({ id: stat.id, ...stat, expected: truth[side].stats[stat.id]! })),
-      { id: "anvilCount", ...anvil, expected: truth[side].anvilCount },
-      { id: "health", ...health, expected: truth[side].health },
-    ];
-    for (const { id, value, confidence, expected } of readings) {
-      const ok = value === expected;
-      const line = `${name} | ${side.padEnd(6)} ${id.padEnd(21)} want ${expected.padEnd(7)} got ${value.padEnd(9)} ${Math.round(confidence * 100)}%`;
-      lines.push(ok ? line : `${line}  <-- MISS`);
-      if (!ok) misses.push(line);
-    }
-    expect(parseAnvilCount(anvil)?.value).toBe(truth[side].anvilCount);
+  const { image, panel, anvilValue, health: healthRect } = loadScreenshot(file, folder);
+  const stats = await extractPanelStats(image, panel, recognize);
+  const anvil = await readAnvilValue(image, anvilValue, recognize);
+  const health = await readHealth(image, healthRect, recognizeWith(HEALTH_CHARACTERS))
+    ?? { value: "(unparsed)", confidence: 0 };
+  // With no anvil icon in the screenshot, the read must not pass as a count.
+  const anvilCount = parseAnvilCount(anvil)?.value ?? "";
+  const readings = [
+    ...stats.map((stat) => ({ id: stat.id, ...stat, expected: truth.stats[stat.id]! })),
+    { id: "anvilCount", ...anvil, value: anvilCount, raw: anvil.value, expected: truth.anvilCount },
+    { id: "health", ...health, expected: truth.health },
+  ];
+  for (const { id, value, confidence, expected, ...rest } of readings) {
+    // A value known to be unreadable passes only if the app flags it instead of trusting it.
+    const ok = flagged.includes(id) ? confidence === 0 : value === expected;
+    const line = `${label} ${id.padEnd(21)} want ${expected.padEnd(7)} got ${value.padEnd(9)} ${Math.round(confidence * 100)}%${"raw" in rest ? ` (read ${rest.raw})` : ""}`;
+    lines.push(ok ? line : `${line}  <-- MISS`);
+    if (!ok) misses.push(line);
   }
   if (process.env.OCR_REPORT) writeFileSync(process.env.OCR_REPORT, `${lines.join("\n")}\n`, { flag: "a" });
+  return misses;
+}
+
+it.each(EXAMPLE_PAIRS)("reads every visible value in the $name pair exactly", async ({ name, files, truth }) => {
+  const misses: string[] = [];
+  for (const side of ["before", "after"] as Side[]) {
+    misses.push(...await readScreenshot(files[side], `${name} | ${side.padEnd(6)}`, truth[side]));
+  }
   expect(misses).toEqual([]);
+}, 120_000);
+
+it.each(EXAMPLE_SCREENSHOTS)("reads every visible value in $file ($note) exactly", async ({ file, truth, flagged }) => {
+  expect(await readScreenshot(file, file.padEnd(12), truth, flagged, "fixtures")).toEqual([]);
 }, 120_000);
