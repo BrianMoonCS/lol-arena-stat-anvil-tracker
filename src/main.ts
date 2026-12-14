@@ -271,6 +271,10 @@ function savePreviousOutput(previous: PreviousOutput): void {
 }
 
 function colorCss(color: DeltaColor): string {
+  if (color.kind === "none") {
+    // A slashed circle: the change is hidden.
+    return "linear-gradient(135deg, transparent 44%, #ef5f57 44% 56%, transparent 56%), #0c0e0f";
+  }
   return color.kind === "solid" ? color.color : `linear-gradient(${color.top}, ${color.bottom})`;
 }
 
@@ -482,6 +486,7 @@ async function initialize(): Promise<void> {
         <button class="color-chip" type="button" data-preset="green"><i style="background:${colorCss(DELTA_PRESETS.green)}"></i>Green</button>
         <button class="color-chip" type="button" data-preset="red"><i style="background:${colorCss(DELTA_PRESETS.red)}"></i>Red</button>
         <button class="color-chip" type="button" data-preset="purple"><i style="background:${colorCss(DELTA_PRESETS.purple)}"></i>Purple</button>
+        <button class="color-chip" type="button" data-preset="none" title="Leave this stat's (+X) off the sheet"><i style="background:${colorCss(DELTA_PRESETS.none)}"></i>Hide change</button>
       </div>
       <label class="color-custom">Custom <input id="delta-color-custom" type="color" value="#00ff18" /></label>
     </div>
@@ -1014,12 +1019,17 @@ async function initialize(): Promise<void> {
   function openColorPopover(anchor: HTMLElement, id: string, apply: () => void): void {
     colorTarget = { id, apply };
     const current = deltaColorFor(id);
-    colorCustomInput.value = current.kind === "solid" ? current.color : current.bottom;
+    colorCustomInput.value = current.kind === "solid"
+      ? current.color
+      : current.kind === "gradient" ? current.bottom : DELTA_PRESETS.green.color;
     colorPopover.showPopover();
     const rect = anchor.getBoundingClientRect();
     const width = colorPopover.offsetWidth;
     colorPopover.style.left = `${Math.max(8, Math.min(window.innerWidth - width - 8, rect.right - width))}px`;
-    colorPopover.style.top = `${rect.bottom + 6}px`;
+    // Below the button, or above it when the window has no room below.
+    const height = colorPopover.offsetHeight;
+    const below = rect.bottom + 6;
+    colorPopover.style.top = `${below + height > window.innerHeight - 8 ? Math.max(8, rect.top - 6 - height) : below}px`;
   }
 
   /** Remembers this pair's After values as the previous output for the next pair. */
@@ -1739,6 +1749,9 @@ async function initialize(): Promise<void> {
         change.style.color = color.kind === "solid" ? color.color : "";
         change.style.backgroundImage = color.kind === "gradient" ? colorCss(color) : "";
         change.classList.toggle("is-gradient", color.kind === "gradient");
+        // Still listed here to check, but marked as left off the sheet.
+        change.classList.toggle("is-hidden-change", color.kind === "none");
+        change.title = color.kind === "none" ? "Hidden on the sheet" : "";
       };
 
       const colorButton = document.createElement("button");

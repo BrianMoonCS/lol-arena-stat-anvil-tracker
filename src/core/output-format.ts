@@ -3,12 +3,15 @@ import { parsePart } from "./diff";
 
 export type DeltaColor =
   | { kind: "solid"; color: string }
-  | { kind: "gradient"; top: string; bottom: string };
+  | { kind: "gradient"; top: string; bottom: string }
+  /** The change isn't drawn: the line shows only the After value. */
+  | { kind: "none" };
 
 export const DELTA_PRESETS = {
   green: { kind: "solid", color: "#00ff18" },
   red: { kind: "solid", color: "#ff7373" },
   purple: { kind: "gradient", top: "#f7d7ff", bottom: "#b342e4" },
+  none: { kind: "none" },
 } as const satisfies Record<string, DeltaColor>;
 
 /** A piece of text on one output line; runs without a color are values, drawn white. */
@@ -122,7 +125,7 @@ function valueWithDelta(
 ): TextRun[] {
   const runs: TextRun[] = [{ text: prefix + formatValue(pair.after || zero, fixedDecimals) }];
   const delta = formatDelta(pair.before, pair.after, fixedDecimals);
-  if (delta) runs.push({ text: " " }, { text: delta, color });
+  if (delta && color.kind !== "none") runs.push({ text: " " }, { text: delta, color });
   return runs;
 }
 

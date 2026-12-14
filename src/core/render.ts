@@ -106,6 +106,8 @@ function deltaFill(
   size: number,
 ): string | CanvasGradient {
   if (color.kind === "solid") return color.color;
+  // Hidden changes have no run to fill; this only satisfies the type.
+  if (color.kind === "none") return "transparent";
   const gradient = context.createLinearGradient(0, baseline - size * DIGIT_TOP_EM, 0, baseline);
   gradient.addColorStop(0, color.top);
   gradient.addColorStop(1, color.bottom);

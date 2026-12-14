@@ -865,6 +865,11 @@ button {
   color: transparent;
 }
 
+.stat-change.is-hidden-change {
+  color: var(--muted) !important;
+  text-decoration: line-through;
+}
+
 .delta-color {
   width: 24px;
   height: 24px;
@@ -926,6 +931,7 @@ button {
 }
 
 .color-chip i {
+  border: 1px solid var(--line-strong);
   width: 16px;
   height: 16px;
   border-radius: 50%;

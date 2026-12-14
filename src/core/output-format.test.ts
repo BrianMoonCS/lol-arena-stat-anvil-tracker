@@ -94,3 +94,30 @@ describe("output formatting", () => {
     expect(describeDelta("shard", { before: "100", after: "124" })).toBe("(+24%)");
   });
 });
+
+describe("hidden changes", () => {
+  const text = (runs: TextRun[]) => runs.map((run) => run.text).join("");
+  const none = DELTA_PRESETS.none;
+
+  it("draws only the After value", () => {
+    const values = { attackDamage: { before: "89", after: "139" } };
+    expect(text(buildSlotRuns("attackDamage", values, { attackDamage: none }))).toBe("139");
+    expect(text(buildSlotRuns("attackDamage", values, {}))).toBe("139 (+50)");
+  });
+
+  it("hides both halves of a compound stat", () => {
+    const values = { armorPenetration: { before: "96|10%", after: "101|15%" } };
+    expect(text(buildSlotRuns("armorPenetration", values, { armorPenetration: none }))).toBe("101 | 15%");
+  });
+
+  it("hides the shard's and the count's changes independently", () => {
+    const values = { shard: { before: "115", after: "140" }, anvilCount: { before: "13", after: "16" } };
+    expect(text(buildSlotRuns("anvilCount", values, { shard: none }))).toBe("140% | 16 (+3)");
+    expect(text(buildSlotRuns("anvilCount", values, { anvilCount: none }))).toBe("140% (+25%) | 16");
+  });
+
+  it("leaves no coloured run to draw", () => {
+    const values = { abilityHaste: { before: "259", after: "290" } };
+    expect(buildSlotRuns("abilityHaste", values, { abilityHaste: none }).every((run) => !run.color)).toBe(true);
+  });
+});
