@@ -60,6 +60,8 @@ button {
 
 .app {
   display: grid;
+  /* One column that can't be widened by its content (a long row of stored states scrolls instead). */
+  grid-template-columns: minmax(0, 1fr);
   gap: 20px;
   width: min(1120px, 100%);
   margin: 0 auto;
@@ -262,6 +264,30 @@ button {
   align-self: center;
   color: var(--accent);
   font-size: 13px;
+}
+
+.state-output {
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  margin: 0;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+}
+
+.state-output figcaption {
+  justify-self: start;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.state-output img {
+  display: block;
+  max-width: 100%;
+  max-height: 420px;
+  border-radius: 6px;
 }
 
 /* ---------- Steps ---------- */

@@ -370,6 +370,11 @@ async function initialize(): Promise<void> {
       </div>
     </section>
 
+    <figure id="state-output" class="state-output" hidden>
+      <figcaption id="state-output-caption"></figcaption>
+      <img alt="The stat sheet stored in this state" />
+    </figure>
+
     <section class="step" aria-labelledby="step-input-title">
       <div class="step-head">
         <span class="step-number">1</span>
@@ -599,6 +604,9 @@ async function initialize(): Promise<void> {
   const deleteAllStatesButton = query<HTMLButtonElement>(app, "#delete-all-states");
   const storeStateButton = query<HTMLButtonElement>(app, "#store-state");
   const stateNote = query<HTMLSpanElement>(app, "#state-note");
+  const stateOutput = query<HTMLElement>(app, "#state-output");
+  const stateOutputCaption = query<HTMLElement>(app, "#state-output-caption");
+  const stateOutputImage = query<HTMLImageElement>(stateOutput, "img");
 
   type ScreenshotCrops = Record<CropKind, CropRect>;
   type ScreenshotDetections = {
@@ -2301,6 +2309,15 @@ async function initialize(): Promise<void> {
   function renderStatesBar(): void {
     for (const option of stateList.querySelectorAll(".state-option")) option.remove();
     stateNewTile.setAttribute("aria-pressed", String(live()));
+    // The open state's stored sheet, shown up top so it can be seen while its values are edited.
+    const shownUrl = selectedStateId ? stateThumbs.get(selectedStateId) : undefined;
+    stateOutput.hidden = !shownUrl;
+    if (shownUrl) {
+      if (stateOutputImage.getAttribute("src") !== shownUrl) stateOutputImage.src = shownUrl;
+      stateOutputCaption.textContent = `State ${stateNumber(selectedStateId)}: stored output`;
+    } else {
+      stateOutputImage.removeAttribute("src");
+    }
     states.forEach((state, index) => {
       const number = index + 1;
       const option = document.createElement("div");
