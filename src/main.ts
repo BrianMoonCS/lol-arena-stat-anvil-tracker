@@ -2199,11 +2199,6 @@ async function initialize(): Promise<void> {
         setThumb(state.id, png);
         rememberOutput("store");
         flash(`Stored as ${states.length}`);
-        // The stored sheet shows the shard's change; from here on the new value is the standing one.
-        if (updateShard()) {
-          renderStatRows();
-          draw();
-        }
       } else {
         const id = selectedStateId!;
         const updated = states.map((state) => (state.id === id ? { ...state, workspace, updatedAt: now } : state));

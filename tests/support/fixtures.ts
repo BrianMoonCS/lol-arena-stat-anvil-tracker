@@ -350,6 +350,10 @@ export const EXAMPLE_SCREENSHOTS: ExampleScreenshot[] = [
     file: "grey2.png", note: "greyed-out items (dead), marker line through the max health: shard 215",
     truth: { stats: panel(["0%", "246|0%", "0|0%", "54%", "5%"], ["197", "0", "331", "287", "4.07", "418", "0%", "443"]), anvilCount: "32", health: "3358", shard: "215" },
   },
+  {
+    file: "anvil31.png", note: "anvil counter 31 next to small item icons: shard 213",
+    truth: { stats: panel(["0%", "0|0%", "96|0%", "0%", "5%"], ["184", "145", "324", "245", "5.32", "368", "100%", "548"]), anvilCount: "31", health: "5796", shard: "213" },
+  },
 ];
 
 export interface LoadedScreenshot {

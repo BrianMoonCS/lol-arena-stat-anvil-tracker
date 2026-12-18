@@ -99,6 +99,12 @@ describe("voteCount", () => {
     expect(voteCount([read("16", 0.9), read("61", 0.8)]).confidence).toBe(0.5);
   });
 
+  it("breaks a tie toward the more confident count", () => {
+    // anvil31.png: two clean-ups drop the thin final "1".
+    expect(voteCount([read("3", 0.8), read("3", 0.8), read("31", 0.96), read("31", 0.95)])).toEqual(read("31", 0.96));
+    expect(voteCount([read("61", 0.8), read("16", 0.9)])).toEqual(read("16", 0.5));
+  });
+
   it("counts a shard read that lost its first digit toward the full count", () => {
     // shard3.png: only the edge-dropping clean-up keeps the "2" off the crystal.
     const reads = [read("15", 0), read("215", 0.95), read("15", 0.33), read("15", 0.52)];

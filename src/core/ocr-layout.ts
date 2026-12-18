@@ -387,7 +387,7 @@ const ANVIL_READS: PreprocessOptions[] = [
 
 /**
  * Reads the Anvil count by majority over several clean-ups of its value box (ANVIL_READS).
- * Only well-formed counts vote; ties go to the earlier read. A count only one read gave,
+ * Only well-formed counts vote; a tie goes to the more confident side. A count only one read gave,
  * while others disagree, comes back with low confidence so the user is asked to check it.
  */
 export async function readAnvilValue(
@@ -430,7 +430,10 @@ export function voteCount(readings: RecognizedText[], maxDigits = 3, leadingDigi
       votes.delete(value);
     }
   }
-  const [value, agreeing] = [...votes.entries()].reduce((top, entry) => entry[1].length > top[1].length ? entry : top);
+  // Most votes wins; a tie goes to the side read more confidently (anvil31.png: the two
+  // clean-ups that lose a thin final "1" read "3" at 80%, the two that keep it "31" at 96%).
+  const [value, agreeing] = [...votes.entries()].reduce((top, entry) =>
+    entry[1].length > top[1].length || (entry[1].length === top[1].length && best(entry[1]) > best(top[1])) ? entry : top);
   const confidence = best(agreeing);
   const contested = agreeing.length === 1 && counts.length > 1;
   return { value, confidence: contested ? Math.min(confidence, 0.5) : confidence };
